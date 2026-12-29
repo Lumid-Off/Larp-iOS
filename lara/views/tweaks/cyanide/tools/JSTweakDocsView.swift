@@ -77,9 +77,11 @@ struct JSTweakDocsView: View {
                 } label: {
                     Image(systemName: "doc.on.doc")
                 }
+                .accessibilityLabel(Text(L("Copy")))
                 ShareLink(item: markdown) {
                     Image(systemName: "square.and.arrow.up")
                 }
+                .accessibilityLabel(Text(L("Share")))
             }
         }
         .alert("Copied", isPresented: $copied) {
@@ -222,8 +224,8 @@ private struct DocCard: View {
             Text(title)
                 .font(.headline)
             Text(text)
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundColor(.secondary)
+                .font(.subheadline)
+                .foregroundColor(.primary)
                 .textSelection(.enabled)
             if let note, !note.isEmpty {
                 Text(note)

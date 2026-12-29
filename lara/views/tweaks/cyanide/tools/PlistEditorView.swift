@@ -186,6 +186,11 @@ struct PlistContainerScreen: View {
                         .font(.caption)
                         .foregroundColor(.red)
                 }
+                if let renameError {
+                    Text(renameError)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
             } header: {
                 HeaderLabel(text: path.isEmpty ? "Root" : title, icon: "list.bullet.indent")
             }
@@ -211,6 +216,7 @@ struct PlistContainerScreen: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    .accessibilityLabel(Text(L("Add Entry")))
                     .disabled(!isDict && !isArray)
                 }
             }
@@ -230,7 +236,7 @@ struct PlistContainerScreen: View {
         } message: {
             Text("New \(addType.rawValue) key")
         }
-        .alert("Rename Key", isPresented: .constant(renamePath != nil)) {
+        .alert("Rename Key", isPresented: Binding(get: { renamePath != nil }, set: { if !$0 { renamePath = nil } })) {
             TextField("Key", text: $renameText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()

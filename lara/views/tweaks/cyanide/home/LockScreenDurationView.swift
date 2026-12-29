@@ -95,6 +95,7 @@ struct LockScreenDurationView: View {
                     mgr.logmsg("(ch) Lock Screen Duration \(remove ? "remove" : "set \(value)s") -> \(ok ? "ok" : "failed")")
                     if ok {
                         current = remove ? 0 : value
+                        TweakProfileStore.shared.update { $0.lockScreenDurationEnabled = !remove }
                         status = L("Preference written. Respring to apply.")
                     } else {
                         status = L("Failed to write the preference. Check the log.")
@@ -115,6 +116,7 @@ struct LockScreenDurationView: View {
                     mgr.logmsg("(ch) Lock Screen Duration plist \(result.ok ? "ok" : "failed"): \(result.message)")
                     if result.ok {
                         current = remove ? 0 : value
+                        TweakProfileStore.shared.update { $0.lockScreenDurationEnabled = !remove }
                         status = L("Preference written. Respring to apply.")
                     } else {
                         status = result.message

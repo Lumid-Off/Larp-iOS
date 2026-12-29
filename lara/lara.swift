@@ -24,7 +24,6 @@ struct lara: App {
     @AppStorage("selectedMethod") private var selectedMethod: method = .hybrid
     @AppStorage("keepAlive") private var keepalive: Bool = false
     @AppStorage("showFMInTabs") private var showfmintabs: Bool = true
-    @AppStorage("logsdisplaymode") private var logsdisplaymode: logsdisplaymode = .toolbar
     @State private var selectedtab: taboptions = .applying
     
     init() {
@@ -40,6 +39,7 @@ struct lara: App {
         if keepalive {
             toggleka()
         }
+        KeepAliveManager.shared.restoreIfEnabled()
         
         if !CommandLine.arguments.contains("-lifetest") && !CommandLine.arguments.contains("-sysinit") && !CommandLine.arguments.contains("-sigtermtest") {
             globallogger.capture()
@@ -51,13 +51,13 @@ struct lara: App {
             TabView(selection: $selectedtab) {
                 ContentView()
                     .tabItem {
-                        Image(systemName: "wrench.and.screwdriver.fill")
+                        Label(L("Home"), systemImage: "wrench.and.screwdriver.fill")
                     }
                     .tag(taboptions.applying)
                 
                 TweaksView(mgr: mgr)
                     .tabItem {
-                        Image(systemName: "ant.fill")
+                        Label(L("Tweaks"), systemImage: "slider.horizontal.3")
                     }
                     .tag(taboptions.tweaks)
                 
@@ -65,7 +65,7 @@ struct lara: App {
                 if showfmintabs {
                     SantanderView(startPath: "/")
                         .tabItem {
-                            Image(systemName: "folder.fill")
+                            Label(L("Files"), systemImage: "folder.fill")
                         }
                         .tag(taboptions.files)
                 }

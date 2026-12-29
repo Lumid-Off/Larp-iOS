@@ -34,7 +34,7 @@ struct PasscodeStyleView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Current Keypad"), icon: "lock")) {
+            Section(header: HeaderLabel(text: "Current Keypad", icon: "lock")) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 5), spacing: 4) {
                     ForEach(digits, id: \.self) { d in
                         ZStack {
@@ -57,7 +57,7 @@ struct PasscodeStyleView: View {
                 .disabled(!mgr.sbxready)
             }
 
-            Section(header: HeaderLabel(text: L("Style Digits"), icon: "circle.grid.3x3.fill")) {
+            Section(header: HeaderLabel(text: "Style Digits", icon: "circle.grid.3x3.fill")) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                     ForEach(Array(layout.enumerated()), id: \.offset) { _, key in
                         if let key {
@@ -94,7 +94,7 @@ struct PasscodeStyleView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Apply"), icon: "checkmark.circle")) {
+            Section(header: HeaderLabel(text: "Apply", icon: "checkmark.circle")) {
                 Button {
                     applyTheme()
                 } label: {
@@ -112,7 +112,7 @@ struct PasscodeStyleView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Original Backups"), icon: "externaldrive")) {
+            Section(header: HeaderLabel(text: "Original Backups", icon: "externaldrive")) {
                 HStack {
                     Text(L("Backed up files"))
                     Spacer()

@@ -14,7 +14,7 @@ struct KillAllAppsView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Actions"), icon: "xmark.app")) {
+            Section {
                 Button(role: .destructive) {
                     killAll()
                 } label: {
@@ -34,8 +34,11 @@ struct KillAllAppsView: View {
                 if !status.isEmpty {
                     Text(status).font(.caption).foregroundColor(.secondary)
                 }
+            } header: {
+                HeaderLabel(text: "Actions", icon: "xmark.app")
+            } footer: {
+                Text(L("Uses SpringBoard's own application controller to ask each user app to exit, skipping Larp, SpringBoard and system UI services."))
             }
-            Section(footer: Text(L("Uses SpringBoard's own application controller to ask each user app to exit, skipping lara, SpringBoard and system UI services. No static addresses are used."))) { EmptyView() }
             CyanideStatusLogBox()
         }
         .navigationTitle("Kill All Apps")

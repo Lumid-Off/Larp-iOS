@@ -29,7 +29,7 @@ struct LocationSimulatorView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Coordinates"), icon: "location")) {
+            Section(header: HeaderLabel(text: "Coordinates", icon: "location")) {
                 TextField(L("Latitude"), text: $latText).keyboardType(.numbersAndPunctuation)
                 TextField(L("Longitude"), text: $lonText).keyboardType(.numbersAndPunctuation)
                 TextField(L("Altitude (m)"), text: $altText).keyboardType(.numbersAndPunctuation)
@@ -37,7 +37,7 @@ struct LocationSimulatorView: View {
                 TextField(L("Vertical Accuracy (m)"), text: $vaccText).keyboardType(.numbersAndPunctuation)
             }
 
-            Section(header: HeaderLabel(text: L("Presets"), icon: "mappin.and.ellipse")) {
+            Section(header: HeaderLabel(text: "Presets", icon: "mappin.and.ellipse")) {
                 ForEach(presets, id: \.0) { p in
                     Button(L(p.0)) {
                         latText = p.1
@@ -46,7 +46,7 @@ struct LocationSimulatorView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Host Process"), icon: "app.connected.to.app.below.fill")) {
+            Section(header: HeaderLabel(text: "Host Process", icon: "app.connected.to.app.below.fill")) {
                 TextField(L("Host process"), text: $host)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -54,7 +54,7 @@ struct LocationSimulatorView: View {
                 Toggle(L("Also target strict hosts"), isOn: $strictHosts)
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     apply()
                 } label: {
@@ -74,10 +74,10 @@ struct LocationSimulatorView: View {
                 if !status.isEmpty {
                     Text(status).font(.caption).foregroundColor(.secondary)
                 }
-            }
-
-            Section(footer: Text(L("Requires Apple Maps installed and set up when using Maps as the host. Only apps that respect simulated locations will use this point."))) {
-                EmptyView()
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Requires Apple Maps installed and set up when using Maps as the host. Only apps that respect simulated locations will use this point."))
             }
 
             CyanideStatusLogBox()

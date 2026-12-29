@@ -47,6 +47,7 @@ struct SwitcherAutoCloseView: View {
             ch_autoclose_apply(list)
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.switcherAutoCloseEnabled = true } }
             status = ok ? L("Auto-close observers installed.")
                         : L("Could not install observers. Check the log.")
         }
@@ -59,6 +60,7 @@ struct SwitcherAutoCloseView: View {
             ch_autoclose_stop()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.switcherAutoCloseEnabled = false } }
             status = ok ? L("Switcher cards are kept again.") : L("Stop failed.")
         }
     }

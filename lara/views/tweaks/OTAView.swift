@@ -20,7 +20,9 @@ struct OTAView: View {
 
             Section(
                 header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver"),
-                footer: Text("Modifies launchd's disabled.plist via VFS to prevent OTA update daemons from running. A reboot is required for changes to take effect.")
+                footer: Text(mgr.vfsready
+                    ? "Modifies launchd's disabled.plist via VFS to prevent OTA update daemons from running. A reboot is required for changes to take effect."
+                    : "Needs VFS initialized on the Home tab.")
             ) {
                 Button {
                     apply(disabled: true)
@@ -35,7 +37,7 @@ struct OTAView: View {
                         Text("Disable OTA Updates")
                     }
                 }
-                .disabled(isWorking || otaDisabled)
+                .disabled(!mgr.vfsready || isWorking || otaDisabled)
 
                 Button {
                     apply(disabled: false)
@@ -50,7 +52,19 @@ struct OTAView: View {
                         Text("Enable OTA Updates")
                     }
                 }
-                .disabled(isWorking || !otaDisabled)
+                .disabled(!mgr.vfsready || isWorking || !otaDisabled)
+            }
+
+            Section(header: HeaderLabel(text: "Advanced", icon: "slider.horizontal.3")) {
+                NavigationLink {
+                    OTAExtrasView(mgr: mgr)
+                } label: {
+                    TweakRowLabel(icon: "checklist", color: .blue,
+                                  title: "Daemon Status & Cleanup",
+                                  subtitle: "Per-daemon state & internal flag cleanup",
+                                  locked: !mgr.sbxready && !mgr.vfsready)
+                }
+                .disabled(!mgr.sbxready && !mgr.vfsready)
             }
         }
         .navigationTitle("OTA Updates")
@@ -59,7 +73,7 @@ struct OTAView: View {
                 syncStateFromPlist()
             }
         }
-        .alert("Result", isPresented: .constant(lastResult != nil)) {
+        .alert("Result", isPresented: Binding(get: { lastResult != nil }, set: { if !$0 { lastResult = nil } })) {
             Button("OK") { lastResult = nil }
         } message: {
             Text(L(lastResult ?? ""))

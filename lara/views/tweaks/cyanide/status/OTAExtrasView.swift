@@ -30,7 +30,7 @@ struct OTAExtrasView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "icloud.slash")) {
+            Section(header: HeaderLabel(text: "Status", icon: "icloud.slash")) {
                 if daemonStates.isEmpty {
                     Text(L("Tap Refresh to read OTA daemon state.")).foregroundColor(.secondary)
                 } else {
@@ -54,7 +54,7 @@ struct OTAExtrasView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     setOTA(disabled: true)
                 } label: {
@@ -67,10 +67,10 @@ struct OTAExtrasView: View {
                     Label(L("Enable OTA Updates + Cleanup"), systemImage: "checkmark.circle")
                 }
                 .disabled(working || !mgr.vfsready)
-            }
-
-            Section(footer: Text(L("Modifies launchd's disabled.plist through lara's VFS primitive. Enabling also resets the OTA catalog preference and the MobileGestalt internal flags. Reboot to apply."))) {
-                EmptyView()
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Modifies launchd's disabled.plist through Larp's VFS primitive. Enabling also resets the OTA catalog preference and the MobileGestalt internal flags. Reboot to apply."))
             }
 
             CyanideStatusLogBox()

@@ -20,29 +20,33 @@ struct JitView: View {
     @State private var query = ""
     @State private var allprocs: [proc] = []
     @State private var enablingbid: String? = nil
+    @State private var onlyDebuggable = false
 
     private var filteredprocs: [proc] {
+        let base = onlyDebuggable
+            ? allprocs.filter { CyanideAppScanner.profileAllowsDebugging(appPath: $0.path) }
+            : allprocs
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return allprocs }
+        if trimmed.isEmpty { return base }
 
         let q = trimmed.lowercased()
-        return allprocs.filter { process in
+        return base.filter { process in
             process.name.lowercased().contains(q) || process.bundle.lowercased().contains(q)
         }
     }
     
     var body: some View {
-        NavigationStack {
-            List {
-                if !mgr.sbxready {
-                    Section {
-                        Text("Sandbox escape not ready. Run the sandbox escape first.")
-                            .foregroundColor(.secondary)
-                    } header: {
-                        Text("Status")
-                    }
+        List {
+            if !mgr.sbxready {
+                Section {
+                    Text("Sandbox escape not ready. Run the sandbox escape first.")
+                        .foregroundColor(.secondary)
+                } header: {
+                    Text("Status")
                 }
+            }
 
+            Section {
                 HStack {
                     TextField("Search", text: $query)
                         .textInputAutocapitalization(.never)
@@ -53,57 +57,61 @@ struct JitView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .accessibilityLabel(Text(L("Refresh")))
                     .disabled(!mgr.sbxready)
                 }
 
-                Section {
-                    if filteredprocs.isEmpty {
-                        Text(L(query.isEmpty ? "No apps found." : "No matches."))
-                            .foregroundColor(.secondary)
-                    } else {
-                        ForEach(filteredprocs) { proc in
-                            HStack {
-                                if let icon = proc.icon {
-                                    Image(uiImage: icon)
-                                        .resizable()
-                                        .frame(width: 40, height: 40)
-                                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                                } else {
-                                    Image("unknown")
-                                        .resizable()
-                                        .frame(width: 40, height: 40)
-                                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                                }
+                Toggle(L("get-task-allow apps only"), isOn: $onlyDebuggable)
+            }
 
-                                VStack(alignment: .leading) {
-                                    Text(proc.name)
-                                        .font(.headline)
-                                    Text(proc.bundle)
-                                        .font(.caption)
-                                        .foregroundColor(.gray)
-                                }
-
-                                Spacer()
-
-                                Button {
-                                    enablejit(bundleID: proc.bundle)
-                                } label: {
-                                    if enablingbid == proc.bundle {
-                                        ProgressView()
-                                    } else {
-                                        Text("Enable")
-                                    }
-                                }
-                                .disabled(enablingbid != nil || !mgr.dsready)
+            Section {
+                if filteredprocs.isEmpty {
+                    Text(L(query.isEmpty ? "No apps found." : "No matches."))
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(filteredprocs) { proc in
+                        HStack {
+                            if let icon = proc.icon {
+                                Image(uiImage: icon)
+                                    .resizable()
+                                    .frame(width: 40, height: 40)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                            } else {
+                                Image(systemName: "app.dashed")
+                                    .font(.title3)
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 40, height: 40)
+                                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
                             }
+
+                            VStack(alignment: .leading) {
+                                Text(proc.name)
+                                    .font(.headline)
+                                Text(proc.bundle)
+                                    .font(.caption)
+                                    .foregroundColor(.gray)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                enablejit(bundleID: proc.bundle)
+                            } label: {
+                                if enablingbid == proc.bundle {
+                                    ProgressView()
+                                } else {
+                                    Text("Enable")
+                                }
+                            }
+                            .disabled(enablingbid != nil || !mgr.dsready)
                         }
                     }
-                } footer: {
-                    Text("Only works on apps with the `get-task-allow` entitlement.")
                 }
+            } footer: {
+                Text("Only works on apps with the `get-task-allow` entitlement.")
             }
-            .navigationTitle("LaraJIT")
         }
+        .navigationTitle("JIT Enabler")
         .onAppear {
             if mgr.sbxready {
                 loadprocs()

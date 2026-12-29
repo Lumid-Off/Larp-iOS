@@ -9,9 +9,8 @@ import SwiftUI
 
 struct CreditsView: View {
     var body: some View {
-        NavigationStack {
-            List {
-                LinkCreditCell(name: "Lumid", description: "Larp customization fork") {
+        List {
+            LinkCreditCell(name: "Lumid", description: "Larp customization fork") {
                     Image(systemName: "sparkles")
                 }
                 LinkCreditCell(name: "tr3tol / FlexClock", description: "Image-clock design and Anime digit pack; artwork belongs to its respective authors", url: "https://github.com/tr3tol/FlexClock") {
@@ -141,6 +140,5 @@ struct CreditsView: View {
                 }
             }
             .navigationTitle("Credits")
-        }
     }
 }

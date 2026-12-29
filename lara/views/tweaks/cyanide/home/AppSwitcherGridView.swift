@@ -36,6 +36,7 @@ struct AppSwitcherGridView: View {
             apply ? ch_appswitchergrid_apply() : ch_appswitchergrid_stop()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.appSwitcherGridEnabled = apply } }
             status = ok ? L(apply ? "Grid App Switcher enabled for this session."
                                   : "Stock App Switcher restored.")
                         : L("Operation failed or is unavailable on this SpringBoard build.")

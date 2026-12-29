@@ -36,7 +36,7 @@ struct MobileGestaltExtrasView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "cpu")) {
+            Section(header: HeaderLabel(text: "Status", icon: "cpu")) {
                 HStack {
                     Text(L("Cache"))
                     Spacer()
@@ -55,7 +55,7 @@ struct MobileGestaltExtrasView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Extras"), icon: "gearshape.2")) {
+            Section(header: HeaderLabel(text: "Extras", icon: "gearshape.2")) {
                 Toggle(L("Disable Wallpaper Parallax"), isOn: parallaxBinding())
                 Toggle(L("Remove China Restrictions (Experimental)"), isOn: greenTeaBinding())
                     .disabled(!greenTeaAvailable())
@@ -63,7 +63,7 @@ struct MobileGestaltExtrasView: View {
                 Toggle(L("Internal Features"), isOn: internalBinding())
             }
 
-            Section(header: HeaderLabel(text: L("Apply"), icon: "checkmark.circle")) {
+            Section {
                 Button {
                     applyChanges()
                 } label: {
@@ -80,10 +80,10 @@ struct MobileGestaltExtrasView: View {
                     Label(L("Restore Original Cache"), systemImage: "arrow.counterclockwise")
                 }
                 .disabled(working || !mgr.sbxready || !fm.fileExists(atPath: originalURL.path))
-            }
-
-            Section(footer: Text(L("These keys modify the MobileGestalt cache. A reboot is required. Keep a backup; enabling the iPadOS interface is risky and unsupported with an alphanumeric passcode."))) {
-                EmptyView()
+            } header: {
+                HeaderLabel(text: "Apply", icon: "checkmark.circle")
+            } footer: {
+                Text(L("These keys modify the MobileGestalt cache. A reboot is required. Keep a backup; enabling the iPadOS interface is risky and unsupported with an alphanumeric passcode."))
             }
 
             CyanideStatusLogBox()

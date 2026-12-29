@@ -10,7 +10,7 @@ import SwiftUI
 struct LogsView: View {
     @ObservedObject var logger: Logger
     
-    private let nobullshitkey = "loggernobullshit"
+    private let nobullshitkey = "loggerNoBS"
     let logsURL: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("lara.log")
@@ -46,6 +46,7 @@ struct LogsView: View {
                     ShareLink(item: logsURL) {
                         Image(systemName: "square.and.arrow.up")
                     }
+                    .accessibilityLabel(Text(L("Share Logs")))
 
                     Button {
                         let allLogs = logger.logs.joined(separator: "\n\n")
@@ -54,6 +55,7 @@ struct LogsView: View {
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
+                    .accessibilityLabel(Text(L("Copy Logs")))
                     
                     Button {
                         globallogger.clear()
@@ -61,6 +63,7 @@ struct LogsView: View {
                         Image(systemName: "trash")
                     }
                     .foregroundColor(.red)
+                    .accessibilityLabel(Text(L("Clear Logs")))
                 }
             }
         }

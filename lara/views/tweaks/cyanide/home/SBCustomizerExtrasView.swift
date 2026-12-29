@@ -106,6 +106,7 @@ struct SBCustomizerExtrasView: View {
             return ok
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.sbCustomizerExtrasEnabled = true } }
             status = ok ? L("Applied. Respring to refresh the Home Screen.")
                         : L("Apply failed or was partial. Check the log.")
         }
@@ -129,6 +130,7 @@ struct SBCustomizerExtrasView: View {
             Int(ch_sbcustomizer_restore_home_labels())
         } completion: { value in
             running = false
+            if value != 0 { TweakProfileStore.shared.update { $0.sbCustomizerExtrasEnabled = false } }
             status = value != 0 ? L("Home screen label hook restored.")
                                 : L("No hook to restore in this SpringBoard session.")
         }

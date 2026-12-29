@@ -32,11 +32,11 @@ struct LaraLoaderCapabilities: View {
             if mgr.sceneTransitioning || mgr.rcrunning {
                 ProgressView("Reconnecting…")
             } else if broken {
-                Text("Open Lara’s first tab (wrench icon), tap Respring, then Initialize RemoteCall before applying again.")
+                Text("Open Larp’s Home tab, tap Respring, then Initialize RemoteCall before applying again.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else if !ready {
-                Text("Initialize SpringBoard RemoteCall on Lara’s first tab (wrench icon), then apply or reapply your configuration.")
+                Text("Initialize SpringBoard RemoteCall on Larp’s Home tab, then apply or reapply your configuration.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }

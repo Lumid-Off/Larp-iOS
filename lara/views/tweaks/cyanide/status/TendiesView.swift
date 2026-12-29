@@ -18,7 +18,7 @@ struct TendiesView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "photo.on.rectangle.angled")) {
+            Section(header: HeaderLabel(text: "Status", icon: "photo.on.rectangle.angled")) {
                 HStack {
                     Text(L("Installed wallpapers"))
                     Spacer()
@@ -29,7 +29,7 @@ struct TendiesView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     showImporter = true
                 } label: {
@@ -42,10 +42,14 @@ struct TendiesView: View {
                     Label(L("Remove All Installed Wallpapers"), systemImage: "trash")
                 }
                 .disabled(working || !mgr.sbxready || added.isEmpty)
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Copies descriptor folders into PosterBoard's extension store with fresh wallpaper ids and restarts PosterBoard. At most 10 wallpapers per install."))
             }
 
             if !added.isEmpty {
-                Section(header: HeaderLabel(text: L("Installed"), icon: "photo.stack")) {
+                Section(header: HeaderLabel(text: "Installed", icon: "photo.stack")) {
                     ForEach(added.indices, id: \.self) { i in
                         let item = added[i]
                         HStack {
@@ -61,15 +65,12 @@ struct TendiesView: View {
                             } label: {
                                 Image(systemName: "trash")
                             }
+                            .accessibilityLabel(Text(L("Remove Wallpaper")))
                             .buttonStyle(.plain)
                             .disabled(working)
                         }
                     }
                 }
-            }
-
-            Section(footer: Text(L("Copies descriptor folders into PosterBoard's extension store with fresh wallpaper ids and restarts PosterBoard. At most 10 wallpapers per install."))) {
-                EmptyView()
             }
 
             CyanideStatusLogBox()

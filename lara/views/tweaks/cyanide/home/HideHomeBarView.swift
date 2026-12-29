@@ -42,7 +42,7 @@ struct HideHomeBarView: View {
                         .monospaced()
                 }
                 if !mgr.vfsready {
-                    Text(L("VFS must be initialized (vfsready) to zero the file page."))
+                    Text(L("Prepare VFS first on the Home tab."))
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -75,6 +75,7 @@ struct HideHomeBarView: View {
             DispatchQueue.main.async {
                 running = false
                 hasBackup = backupOK
+                if ok { TweakProfileStore.shared.update { $0.hideHomeBarEnabled = true } }
                 mgr.logmsg("(ch) Hide Home Bar -> \(ok ? "zeroed" : "failed") backup=\(backupOK)")
                 status = ok ? L("Assets.car zeroed. Respring to see the hidden home bar.")
                             : L("Failed to zero MaterialKit Assets.car. Check the log.")
@@ -102,6 +103,7 @@ struct HideHomeBarView: View {
             }
             DispatchQueue.main.async {
                 running = false
+                if ok { TweakProfileStore.shared.update { $0.hideHomeBarEnabled = false } }
                 mgr.logmsg("(ch) Restore Home Bar Assets.car -> \(ok ? "ok" : "failed")")
                 status = ok ? L("Assets.car restored. Respring to reload the stock home bar.")
                             : L("Restore failed. Check the log.")

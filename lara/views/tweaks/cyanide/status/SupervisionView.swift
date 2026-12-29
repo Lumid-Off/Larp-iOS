@@ -24,7 +24,7 @@ struct SupervisionView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "building.2")) {
+            Section(header: HeaderLabel(text: "Status", icon: "building.2")) {
                 HStack {
                     Text(L("Supervision"))
                     Spacer()
@@ -44,7 +44,7 @@ struct SupervisionView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     setSupervision(true)
                 } label: {
@@ -66,10 +66,10 @@ struct SupervisionView: View {
                 if !status.isEmpty {
                     Text(status).font(.caption).foregroundColor(.secondary)
                 }
-            }
-
-            Section(footer: Text(L("Only changes the IsSupervised flag and OrganizationName in CloudConfigurationDetails.plist. A device supervised by a real organization is left alone. Reopen Settings to see the result."))) {
-                EmptyView()
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Only changes the IsSupervised flag and OrganizationName in CloudConfigurationDetails.plist. A device supervised by a real organization is left alone. Reopen Settings to see the result."))
             }
 
             CyanideStatusLogBox()

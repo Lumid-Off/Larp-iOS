@@ -243,7 +243,7 @@ struct CardView: View {
             Text(currentcardnum.isEmpty ? L("Current suffix: (none)") : LF("Current suffix: %@", currentcardnum))
         }
         .sheet(isPresented: $showimgpicker) {
-            ImagePicker(imageData: $pickedimgdata)
+            ImagePicker(imageData: $pickedimgdata, targetHeight: nil)
         }
         .sheet(isPresented: $showdocpicker) {
             CardImageDocumentPicker(imgdata: $pickedimgdata)
@@ -560,7 +560,8 @@ struct CardView: View {
         let dir = card.dirpath
         let cachepath: String
         if dir.lowercased().hasSuffix(".pkpass") {
-            cachepath = dir.replacingOccurrences(of: "pkpass", with: "cache")
+            let base = String(dir.dropLast(".pkpass".count))
+            cachepath = base + ".cache"
         } else {
             cachepath = dir + ".cache"
         }

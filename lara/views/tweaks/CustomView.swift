@@ -42,7 +42,7 @@ struct CustomView: View {
                 }
                 .disabled(!canoverwrite)
             } header: {
-                Text("Custom Path Overwrite")
+                HeaderLabel(text: "Custom Path Overwrite", icon: "doc.badge.gearshape")
             } footer: {
                 Text("This will overwrite the target file with the contents of the selected source file. Target size must be >= source size.")
             }
@@ -88,11 +88,14 @@ struct CustomView: View {
 
     private func overwrite() {
         guard canoverwrite else { return }
+        let sourceToClean = srcpath
         isoverwriting = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let ok = mgr.vfsoverwritefromlocalpath(target: target, source: srcpath)
+            let ok = mgr.vfsoverwritefromlocalpath(target: target, source: sourceToClean)
+            try? FileManager.default.removeItem(atPath: sourceToClean)
             DispatchQueue.main.async {
                 isoverwriting = false
+                if ok { srcpath = ""; srcname = "" }
                 ok ? mgr.logmsg("overwrite ok: \(target)") : mgr.logmsg("overwrite failed: \(target)")
             }
         }

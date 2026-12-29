@@ -29,7 +29,7 @@ struct WatchPairingOverrideView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Preset"), icon: "applewatch")) {
+            Section(header: HeaderLabel(text: "Preset", icon: "applewatch")) {
                 Button {
                     maxPairing = 99; minPairing = 23; minChip = 10; minQuick = 6
                 } label: {
@@ -37,14 +37,14 @@ struct WatchPairingOverrideView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Pairing Limits"), icon: "slider.horizontal.3")) {
+            Section(header: HeaderLabel(text: "Pairing Limits", icon: "slider.horizontal.3")) {
                 Stepper(LF("Max pairing: %d", maxPairing), value: $maxPairing, in: 1...255)
                 Stepper(LF("Min pairing: %d", minPairing), value: $minPairing, in: 0...255)
                 Stepper(LF("Min pairing (chip ID): %d", minChip), value: $minChip, in: 0...255)
                 Stepper(LF("Min quick switch: %d", minQuick), value: $minQuick, in: 0...255)
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     applyOverride()
                 } label: {
@@ -70,10 +70,10 @@ struct WatchPairingOverrideView: View {
                 if !status.isEmpty {
                     Text(status).font(.caption).foregroundColor(.secondary)
                 }
-            }
-
-            Section(footer: Text(L("These are pairing protocol generations, not Apple Watch model numbers. Respring or reboot after applying so the system reloads the values."))) {
-                EmptyView()
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("These are pairing protocol generations, not Apple Watch model numbers. Respring or reboot after applying so the system reloads the values."))
             }
 
             CyanideStatusLogBox()
@@ -96,20 +96,18 @@ struct WatchPairingOverrideView: View {
         if let v = plist[keys[3]] as? Int { minQuick = v }
     }
 
-    private func writePlist(_ path: String, _ plist: Any, label: String) -> Bool {
+    private func writePlist(_ path: String, _ plist: Any, label: String) -> (Bool, String?) {
         guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0) else {
-            status = L("Could not serialize the property list.")
-            return false
+            return (false, L("Could not serialize the property list."))
         }
         let res = mgr.lara_overwritefile(target: path, data: data)
         if !res.ok {
-            status = LF("%@ failed: %@", label, res.message)
             mgr.logmsg("[WatchPairing] \(label) failed: \(res.message)")
-            return false
+            return (false, LF("%@ failed: %@", label, res.message))
         }
         try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
         notify_post("com.apple.nanoregistry.pairingcompatibilityversion")
-        return true
+        return (true, nil)
     }
 
     private func applyOverride() {
@@ -130,12 +128,15 @@ struct WatchPairingOverrideView: View {
             plist[keys[1]] = minV
             plist[keys[2]] = chipV
             plist[keys[3]] = quickV
-            let ok = writePlist(plistPath, plist, label: "Apply Pairing Override")
+            let (ok, err) = writePlist(plistPath, plist, label: "Apply Pairing Override")
             DispatchQueue.main.async {
                 working = false
                 if ok {
+                    TweakProfileStore.shared.update { $0.watchPairingOverrideEnabled = true }
                     status = L("Pairing override written. Respring before pairing.")
                     mgr.logmsg("[WatchPairing] wrote max=\(maxV) min=\(minV) chip=\(chipV) quick=\(quickV)")
+                } else if let err {
+                    status = err
                 }
             }
         }
@@ -158,12 +159,14 @@ struct WatchPairingOverrideView: View {
                 if plist[k] != nil { plist.removeObject(forKey: k); removed += 1 }
             }
             var ok = true
+            var err: String?
             if removed > 0 {
-                ok = writePlist(plistPath, plist, label: "Clear Override")
+                (ok, err) = writePlist(plistPath, plist, label: "Clear Override")
             }
             DispatchQueue.main.async {
                 working = false
-                status = ok ? LF("Cleared %d override key(s).", removed) : L("Clear failed.")
+                if ok { TweakProfileStore.shared.update { $0.watchPairingOverrideEnabled = false } }
+                status = ok ? LF("Cleared %d override key(s).", removed) : (err ?? L("Clear failed."))
                 mgr.logmsg("[WatchPairing] cleared \(removed) key(s) ok=\(ok)")
             }
         }
@@ -206,10 +209,10 @@ struct WatchPairingOverrideView: View {
             }
             iphone[machine] = maxV
             root["iPhone"] = iphone
-            let ok = writePlist(compatPath, root, label: "Seed Compatibility Index")
+            let (ok, err) = writePlist(compatPath, root, label: "Seed Compatibility Index")
             DispatchQueue.main.async {
                 working = false
-                status = ok ? LF("Seeded %@ = %d.", machine, maxV) : L("Seed failed.")
+                status = ok ? LF("Seeded %@ = %d.", machine, maxV) : (err ?? L("Seed failed."))
                 mgr.logmsg("[WatchPairing] seed \(machine)=\(maxV) ok=\(ok)")
             }
         }

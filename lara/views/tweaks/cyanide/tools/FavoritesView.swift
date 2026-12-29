@@ -84,8 +84,18 @@ struct FavoritesView: View {
             favorites = UserDefaults.standard.stringArray(forKey: key) ?? []
         }
         .sheet(item: $openItem) { item in
-            SantanderView(startPath: item.path)
+            let path = Self.openableDirectory(for: item.path)
+            SantanderView(startPath: path, showDismiss: true)
         }
+    }
+
+    private static func openableDirectory(for path: String) -> String {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue {
+            let parent = (path as NSString).deletingLastPathComponent
+            return parent.isEmpty ? "/" : parent
+        }
+        return path
     }
 
     private func addFavorite() {

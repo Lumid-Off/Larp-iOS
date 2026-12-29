@@ -26,10 +26,7 @@ struct PasscodeRepoView: View {
                                     case .success(let img):
                                         img
                                             .resizable()
-                                            .interpolation(.low)
-                                            .scaledToFit()
-                                            .frame(maxWidth: .infinity)
-                                            .frame(height: 220)
+                                            .scaledToFill()
                                     default:
                                         Image(systemName: "shippingbox")
                                             .resizable()
@@ -40,6 +37,14 @@ struct PasscodeRepoView: View {
                                 }
                                 .frame(width: 42, height: 42)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                            } else {
+                                Image(systemName: "shippingbox")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .padding(8)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 42, height: 42)
+                                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(repo.data?.name ?? repo.url)
@@ -79,7 +84,7 @@ struct PasscodeRepoView: View {
                         }
                     }
                 } header: {
-                    Text("Repos")
+                    HeaderLabel(text: "Repos", icon: "shippingbox")
                 }
             }
             .navigationTitle("Passcode Repos")

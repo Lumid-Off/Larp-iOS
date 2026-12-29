@@ -14,80 +14,56 @@ struct CyanideToolsView: View {
     var body: some View {
         List {
             Section(header: HeaderLabel(text: "JavaScript Tweaks", icon: "bolt.fill")) {
-                NavigationLink(destination: QuickLoaderView()) {
-                    Label("QuickLoader", systemImage: "bolt.fill")
-                }
-                .disabled(!mgr.rcready)
-                NavigationLink(destination: RepoTweaksView()) {
-                    Label("RepoTweaks", systemImage: "tray.and.arrow.down.fill")
-                }
-                .disabled(!mgr.rcready)
-                NavigationLink(destination: InstallerSourcesView()) {
-                    Label("Sources", systemImage: "list.bullet.rectangle")
-                }
-                NavigationLink(destination: InstallerView()) {
-                    Label("Installer", systemImage: "shippingbox")
-                }
-                NavigationLink(destination: JSTweakDocsView(mode: .tweak)) {
-                    Label("Build a JS Tweak", systemImage: "doc.text")
-                }
-                NavigationLink(destination: JSTweakDocsView(mode: .repo)) {
-                    Label("Set Up a Repo", systemImage: "server.rack")
-                }
+                row("bolt.fill", .yellow, "QuickLoader", "Run local JS tweaks",
+                    locked: !mgr.rcready, lockReason: "Needs RC") { QuickLoaderView() }
+                row("tray.and.arrow.down.fill", .blue, "RepoTweaks", "Install tweaks from repos",
+                    locked: !mgr.rcready, lockReason: "Needs RC") { RepoTweaksView() }
+                row("list.bullet.rectangle", .teal, "Sources", "Manage JS tweak repositories",
+                    locked: false) { InstallerSourcesView() }
+                row("shippingbox", .indigo, "Installer", "Browse and install packages",
+                    locked: false) { InstallerView() }
+                row("doc.text", .gray, "Build a JS Tweak", "Developer documentation",
+                    locked: false) { JSTweakDocsView(mode: .tweak) }
+                row("server.rack", .gray, "Set Up a Repo", "Repository format guide",
+                    locked: false) { JSTweakDocsView(mode: .repo) }
             }
 
             Section(header: HeaderLabel(text: "System Tools", icon: "wrench.and.screwdriver.fill")) {
-                NavigationLink(destination: CacheCleanerView()) {
-                    Label("Cache Cleaner", systemImage: "trash.fill")
-                }
-                .disabled(!mgr.sbxready)
-                NavigationLink(destination: DaemonManagerView()) {
-                    Label("Daemon Manager", systemImage: "gearshape.2.fill")
-                }
-                .disabled(!mgr.vfsready)
-                NavigationLink(destination: SystemInfoView()) {
-                    Label("System Info", systemImage: "info.circle.fill")
-                }
-                NavigationLink(destination: PlistEditorHomeView()) {
-                    Label("Plist Editor", systemImage: "list.bullet.indent")
-                }
-                NavigationLink(destination: HiddenSettingsView()) {
-                    Label("Hidden Settings", systemImage: "eye.slash.fill")
-                }
-                .disabled(!mgr.sbxready && !mgr.vfsready)
+                row("trash.fill", .orange, "Cache Cleaner", "Clean app caches & crash logs",
+                    locked: !mgr.sbxready, lockReason: "Needs SBX") { CacheCleanerView() }
+                row("gearshape.2.fill", .gray, "Daemon Manager", "Inspect launchd disabled.plist",
+                    locked: !mgr.sbxready || !mgr.vfsready, lockReason: "Needs VFS & SBX") { DaemonManagerView() }
+                row("info.circle.fill", .blue, "System Info", "Hardware & OS details",
+                    locked: false) { SystemInfoView() }
+                row("list.bullet.indent", .purple, "Plist Editor", "Inspect and edit property lists",
+                    locked: false) { PlistEditorHomeView() }
             }
 
             Section(header: HeaderLabel(text: "Enhancements", icon: "sparkles")) {
-                NavigationLink(destination: JitCandidatesView()) {
-                    Label("JIT Enabler (Enhanced)", systemImage: "bolt.horizontal.fill")
-                }
-                .disabled(!mgr.sbxready)
-                NavigationLink(destination: KeepAliveView()) {
-                    Label("Keep Alive (Enhanced)", systemImage: "waveform.badge.mic")
-                }
-                NavigationLink(destination: UpdateCheckerView()) {
-                    Label("Update Checker", systemImage: "arrow.triangle.2.circlepath")
-                }
-                NavigationLink(destination: AppPickerDemoView()) {
-                    Label("App Picker", systemImage: "square.grid.2x2")
-                }
-                NavigationLink(destination: FavoritesView()) {
-                    Label("File Browser Favorites", systemImage: "star.fill")
-                }
-                NavigationLink(destination: SizeAnalyzerView()) {
-                    Label("Folder Size Analyzer", systemImage: "chart.pie.fill")
-                }
-                .disabled(!mgr.sbxready)
-            }
-
-            Section {
-                Text("Larp keeps its effects, Gravity, Anime Clock and Home Screen Snow in Effects & Customization. Existing system tools remain in the main Tweaks tab.")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-            } header: {
-                HeaderLabel(text: "Note", icon: "info.circle")
+                row("waveform.badge.mic", .green, "Keep Alive (Enhanced)", "Background audio keep-alive",
+                    locked: false) { KeepAliveView() }
+                row("arrow.triangle.2.circlepath", .cyan, "Update Checker", "Check for Larp updates",
+                    locked: false) { UpdateCheckerView() }
+                row("star.fill", .yellow, "File Browser Favorites", "Quick links in file manager",
+                    locked: false) { FavoritesView() }
+                row("chart.pie.fill", .pink, "Folder Size Analyzer", "Find large /var directories",
+                    locked: !mgr.sbxready, lockReason: "Needs SBX") { SizeAnalyzerView() }
             }
         }
         .navigationTitle("Cyanide Tools")
+    }
+
+    @ViewBuilder
+    private func row<Destination: View>(_ icon: String, _ color: Color,
+                                        _ title: String, _ subtitle: String,
+                                        locked: Bool,
+                                        lockReason: String = "Needs setup",
+                                        @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            TweakRowLabel(icon: icon, color: color, title: title, subtitle: subtitle, locked: locked, lockReason: lockReason)
+        }
+        .disabled(locked)
     }
 }

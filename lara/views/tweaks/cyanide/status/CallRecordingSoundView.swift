@@ -27,7 +27,7 @@ struct CallRecordingSoundView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "phone.badge.waveform")) {
+            Section(header: HeaderLabel(text: "Status", icon: "phone.badge.waveform")) {
                 HStack {
                     Text(L("Disclosure sounds"))
                     Spacer()
@@ -46,7 +46,7 @@ struct CallRecordingSoundView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     disableSounds()
                 } label: {
@@ -59,10 +59,10 @@ struct CallRecordingSoundView: View {
                     Label(L("Restore Original Sounds"), systemImage: "arrow.counterclockwise")
                 }
                 .disabled(working || !mgr.sbxready)
-            }
-
-            Section(footer: Text(L("Backs up the stock sounds in Documents/CallRecordingSoundBackups before replacing them. Respring or restart call services for the change to take effect."))) {
-                EmptyView()
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Backs up the stock sounds in Documents/CallRecordingSoundBackups before replacing them. Respring or restart call services for the change to take effect."))
             }
 
             CyanideStatusLogBox()
@@ -121,6 +121,7 @@ struct CallRecordingSoundView: View {
             DispatchQueue.main.async {
                 working = false
                 refresh()
+                if okCount > 0 { TweakProfileStore.shared.update { $0.callRecordingSilenced = true } }
                 status = LF("Silenced %d of %d sound(s).", okCount, payloads.count)
                 laramgr.shared.logmsg("[CallRecording] silence ok=\(okCount)/\(payloads.count)")
             }
@@ -142,6 +143,7 @@ struct CallRecordingSoundView: View {
             DispatchQueue.main.async {
                 working = false
                 refresh()
+                if okCount > 0 { TweakProfileStore.shared.update { $0.callRecordingSilenced = false } }
                 status = okCount > 0 ? LF("Restored %d sound(s).", okCount) : L("No original backups found.")
                 laramgr.shared.logmsg("[CallRecording] restore ok=\(okCount)")
             }

@@ -152,6 +152,9 @@ final class JSTweakEngine {
             if text.lowercased().hasPrefix("0x") {
                 return UInt64(text.dropFirst(2), radix: 16) ?? 0
             }
+            if let decimal = UInt64(text, radix: 10) {
+                return decimal
+            }
             return UInt64(text, radix: 16) ?? 0
         }
         if value.isNumber {

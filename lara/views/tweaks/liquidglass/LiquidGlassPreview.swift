@@ -71,7 +71,7 @@ struct ActionBG: ViewModifier {
         if lgDisabled || lgFallback {
             if lgFallback && !lgDisabled {
                 content
-                    .background(Color(.systemGray))
+                    .background(Color.black.opacity(0.45))
                     .clipShape(.capsule)
             } else {
                 content
@@ -82,6 +82,10 @@ struct ActionBG: ViewModifier {
             if #available(iOS 19.0, *) {
                 content
                     .glassEffect(.clear.interactive(), in: .capsule)
+            } else {
+                content
+                    .background(.ultraThinMaterial)
+                    .clipShape(.capsule)
             }
         }
     }
@@ -95,7 +99,7 @@ struct NotificationBG: ViewModifier {
         if lgDisabled || lgFallback {
             if lgFallback && !lgDisabled {
                 content
-                    .background(Color(.systemGray))
+                    .background(Color.black.opacity(0.45))
                     .clipShape(.rect(cornerRadius: 26))
             } else {
                 content
@@ -106,6 +110,10 @@ struct NotificationBG: ViewModifier {
             if #available(iOS 19.0, *) {
                 content
                     .glassEffect(.clear, in: .rect(cornerRadius: 26))
+            } else {
+                content
+                    .background(.ultraThinMaterial)
+                    .clipShape(.rect(cornerRadius: 26))
             }
         }
     }

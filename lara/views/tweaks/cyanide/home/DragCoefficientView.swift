@@ -54,6 +54,9 @@ struct DragCoefficientView: View {
             ch_drag_coefficient_apply(value)
         } completion: { ok in
             running = false
+            if ok {
+                TweakProfileStore.shared.update { $0.dragCoefficientEnabled = abs(value - 1.0) > 0.001 }
+            }
             status = ok ? L("Drag coefficient applied for this session.")
                         : L("Apply failed or could not verify the coefficient. Check the log.")
         }

@@ -50,7 +50,7 @@ enum CyanideHomeRuntime {
         guard mgr.rcready, !mgr.appInBackground, !mgr.lifecycleTeardownInFlight,
               !mgr.backgroundSuspendInFlight, let proc = mgr.sbProc else {
             Alertinator.shared.alert(title: L("RemoteCall Not Ready"),
-                                     body: L("Initialize RemoteCall on SpringBoard first (Applying tab)."))
+                                     body: L("Initialize RemoteCall on SpringBoard first (Home tab)."))
             completion(false)
             return
         }
@@ -125,7 +125,7 @@ enum CyanideHomeRuntime {
         guard mgr.rcready, !mgr.appInBackground, !mgr.lifecycleTeardownInFlight,
               !mgr.backgroundSuspendInFlight, let proc = mgr.sbProc else {
             Alertinator.shared.alert(title: L("RemoteCall Not Ready"),
-                                     body: L("Initialize RemoteCall on SpringBoard first (Applying tab)."))
+                                     body: L("Initialize RemoteCall on SpringBoard first (Home tab)."))
             completion(-1)
             return
         }
@@ -180,7 +180,7 @@ struct CyanideHomeStatusBanner: View {
     var body: some View {
         if !text.isEmpty {
             Section {
-                Text(L(text))
+                Text(text)
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .textSelection(.enabled)

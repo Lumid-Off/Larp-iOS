@@ -89,12 +89,18 @@ struct InstallerPackageDetailView: View {
             }
 
             if package.kind == .directTool, let dest = package.directDestination {
+                let locked = isDestinationLocked(dest, mgr: mgr)
                 Section {
                     NavigationLink(destination: InstallerDestinationView(destination: dest, mgr: mgr)) {
                         Label("Open \(package.name)", systemImage: "arrow.up.forward.app")
                     }
+                    .disabled(locked)
                 } header: {
                     HeaderLabel(text: "Open", icon: "arrow.up.forward.app")
+                } footer: {
+                    if locked {
+                        Text(L("Complete setup on the Home tab first to open this tool."))
+                    }
                 }
             } else {
                 let installed = package.isInstalled
@@ -149,6 +155,23 @@ struct InstallerPackageDetailView: View {
             }
             return "Queue Install"
         }
+    }
+}
+
+private func isDestinationLocked(_ dest: InstallerDirectDestination, mgr: laramgr) -> Bool {
+    switch dest {
+    case .quickLoader, .repoTweaks, .remoteCall:
+        return !mgr.rcready
+    case .cacheCleaner, .sizeAnalyzer, .decrypt, .apps3, .jit, .whitelist, .varclean, .gestalt:
+        return !mgr.sbxready
+    case .daemonManager, .systemColor, .screenTime:
+        return !mgr.sbxready || !mgr.vfsready
+    case .hiddenIcons, .hiddenSettings:
+        return !mgr.sbxready && !mgr.vfsready
+    case .card, .fontOverwrite, .ota, .customOverwrite:
+        return !mgr.vfsready
+    case .installerSources, .jsDocsTweak, .jsDocsRepo, .systemInfo, .plistEditor, .jitCandidates, .keepAlive, .updateChecker, .appPicker, .favorites:
+        return false
     }
 }
 

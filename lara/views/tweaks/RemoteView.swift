@@ -9,15 +9,12 @@ import SwiftUI
 
 struct RemoteView: View {
     @ObservedObject var mgr: laramgr
+    @ObservedObject private var profileStore = TweakProfileStore.shared
     @AppStorage("statusBarTimeFormat") private var statusBarTimeFormat: String = "HH:mm"
     @State private var statusClockResult = ""
     @State private var running: Bool = false
-    @State private var columns: Int = 5
-    @AppStorage("rcdockunlimited") private var rcdockunlimited: Bool = false
-    @State private var hsRows: Int = 6
-    @State private var hsColumns: Int = 4
+    @AppStorage("rcDockUnlimited") private var rcdockunlimited: Bool = false
 
-    @State private var islandGlowColor = Color.purple
     @AppStorage("nativeIslandGlowRadius") private var islandGlowRadius = 18.0
     @AppStorage("nativeIslandGlowOpacity") private var islandGlowOpacity = 0.8
 
@@ -43,15 +40,89 @@ struct RemoteView: View {
     @AppStorage("homeSnowFillScreen") private var homeSnowFillScreen = true
     @State private var homeSnowResult = ""
 
-    // UI-only enable switches. They drive the existing apply* helpers; the
-    // underlying parameters are still persisted in the @AppStorage keys above.
-    @State private var snowOn = false
-    @State private var clockOn = false
-    @State private var glowOn = false
-    @State private var colorsOn = false
-    @State private var clockFmtOn = false
-
     private var dockMaxColumns: Int { rcdockunlimited ? 50 : 10 }
+
+    private var snowOn: Binding<Bool> {
+        Binding(
+            get: { profileStore.profile.snowEnabled },
+            set: { v in
+                profileStore.update { $0.snowEnabled = v }
+                applyHomeSnow(enabled: v)
+            }
+        )
+    }
+
+    private var clockOn: Binding<Bool> {
+        Binding(
+            get: { profileStore.profile.animeClockEnabled },
+            set: { v in
+                profileStore.update { $0.animeClockEnabled = v }
+                applyAnimeClock(enabled: v)
+            }
+        )
+    }
+
+    private var glowOn: Binding<Bool> {
+        Binding(
+            get: { profileStore.profile.islandGlowEnabled },
+            set: { v in
+                profileStore.update { $0.islandGlowEnabled = v }
+                applyIslandGlow(enabled: v)
+            }
+        )
+    }
+
+    private var colorsOn: Binding<Bool> {
+        Binding(
+            get: { profileStore.profile.statusBarColorsEnabled },
+            set: { v in
+                profileStore.update { $0.statusBarColorsEnabled = v }
+                applyStatusBarColors(enabled: v)
+            }
+        )
+    }
+
+    private var clockFmtOn: Binding<Bool> {
+        Binding(
+            get: { profileStore.profile.statusClockFormatEnabled },
+            set: { v in
+                profileStore.update { $0.statusClockFormatEnabled = v }
+                run(v ? "Status Bar Time Format" : "Restore Status Clock") {
+                    let result = lara_status_clock(mgr.sbProc, v, statusBarTimeFormat) ?? "No result"
+                    DispatchQueue.main.async { statusClockResult = result }
+                    return result
+                }
+            }
+        )
+    }
+
+    private var islandGlowColorHexBinding: Binding<String> {
+        Binding(
+            get: { profileStore.profile.islandGlowColorHex },
+            set: { hex in profileStore.update { $0.islandGlowColorHex = hex } }
+        )
+    }
+
+    private var hsColumnsBinding: Binding<Int> {
+        Binding(
+            get: { profileStore.profile.homeGridColumns },
+            set: { val in profileStore.update { $0.homeGridColumns = val } }
+        )
+    }
+
+    private var hsRowsBinding: Binding<Int> {
+        Binding(
+            get: { profileStore.profile.homeGridRows },
+            set: { val in profileStore.update { $0.homeGridRows = val } }
+        )
+    }
+
+    private var dockColumnsBinding: Binding<Int> {
+        Binding(
+            get: { profileStore.profile.dockColumns },
+            set: { val in profileStore.update { $0.dockColumns = val } }
+        )
+    }
 
     var body: some View {
         List {
@@ -72,13 +143,12 @@ struct RemoteView: View {
 
     private var homeSnowSection: some View {
         Section {
-            Toggle(L("Snow on"), isOn: $snowOn)
-                .onChange(of: snowOn) { v in applyHomeSnow(enabled: v) }
+            Toggle(L("Snow on"), isOn: snowOn)
             sliderRow(L("Density"), $homeSnowDensity, 8...40, 1, "\(Int(homeSnowDensity))")
             sliderRow(L("Flake size"), $homeSnowSize, 2...8, 1, "\(Int(homeSnowSize)) pt")
             sliderRow(L("Fall speed"), $homeSnowSpeed, 25...120, 5, "\(Int(homeSnowSpeed))")
             Toggle(L("Fill whole screen"), isOn: $homeSnowFillScreen)
-            if snowOn {
+            if profileStore.profile.snowEnabled {
                 Button(L("Apply changes")) { applyHomeSnow(enabled: true) }
             }
             if !homeSnowResult.isEmpty { Text(homeSnowResult).font(.footnote) }
@@ -94,8 +164,7 @@ struct RemoteView: View {
 
     private var animeClockSection: some View {
         Section {
-            Toggle(L("Anime clock on"), isOn: $clockOn)
-                .onChange(of: clockOn) { v in applyAnimeClock(enabled: v) }
+            Toggle(L("Anime clock on"), isOn: clockOn)
             Toggle(L("Animated characters"), isOn: $animeClockAnimated)
             Toggle(L("Show seconds"), isOn: $animeClockSeconds)
             sliderRow(L("Size"), $animeClockScale, 0.6...1.6, 0.05, "\(Int((animeClockScale * 100).rounded()))%")
@@ -104,7 +173,7 @@ struct RemoteView: View {
                 ColorPicker(L("Tint color"), selection: colorBinding($animeClockTintHex), supportsOpacity: false)
             }
             sliderRow(L("Vertical offset"), $animeClockOffset, -100...140, 2, "\(Int(animeClockOffset)) pt")
-            if clockOn {
+            if profileStore.profile.animeClockEnabled {
                 Button(L("Apply changes")) { applyAnimeClock(enabled: true) }
             }
             if !animeClockResult.isEmpty { Text(animeClockResult).font(.footnote).textSelection(.enabled) }
@@ -121,9 +190,11 @@ struct RemoteView: View {
     private var gravitySection: some View {
         Section {
             Button(L("Arm Shake Toggle")) {
+                profileStore.update { $0.gravityShakeEnabled = true }
                 run("Shake Toggle") { lara_gravity_toggle(mgr.sbProc) ?? "No result" }
             }
             Button(L("Restore Icons")) {
+                profileStore.update { $0.gravityShakeEnabled = false }
                 run("Restore Icons") { lara_gravity(mgr.sbProc, false, 1.0, 0.35) ?? "No result" }
             }
         } header: {
@@ -138,13 +209,12 @@ struct RemoteView: View {
 
     private var statusBarColorsSection: some View {
         Section {
-            Toggle(L("Status bar colors on"), isOn: $colorsOn)
-                .onChange(of: colorsOn) { v in applyStatusBarColors(enabled: v) }
+            Toggle(L("Status bar colors on"), isOn: colorsOn)
             ColorPicker(L("Wi-Fi"), selection: colorBinding($statusTintWiFi), supportsOpacity: false)
             ColorPicker(L("Cellular signal"), selection: colorBinding($statusTintCellular), supportsOpacity: false)
             ColorPicker(L("5G / LTE"), selection: colorBinding($statusTintNetwork), supportsOpacity: false)
             ColorPicker(L("Battery"), selection: colorBinding($statusTintBattery), supportsOpacity: false)
-            if colorsOn {
+            if profileStore.profile.statusBarColorsEnabled {
                 Button(L("Apply changes")) { applyStatusBarColors(enabled: true) }
             }
             if !statusColorsResult.isEmpty {
@@ -162,14 +232,13 @@ struct RemoteView: View {
 
     private var islandGlowSection: some View {
         Section {
-            Toggle(L("Island glow on"), isOn: $glowOn)
-                .onChange(of: glowOn) { v in applyIslandGlow(enabled: v) }
+            Toggle(L("Island glow on"), isOn: glowOn)
             Toggle(L("Keep glow visible"), isOn: $islandGlowKeepVisible)
-            ColorPicker(L("Glow color"), selection: $islandGlowColor, supportsOpacity: false)
+            ColorPicker(L("Glow color"), selection: colorBinding(islandGlowColorHexBinding), supportsOpacity: false)
             sliderRow(L("Radius"), $islandGlowRadius, 1...40, 1, "\(Int(islandGlowRadius)) pt")
             sliderRow(islandGlowKeepVisible ? L("Minimum intensity") : L("Intensity"),
                       $islandGlowOpacity, 0...1, 0.05, "\(Int(islandGlowOpacity * 100))%")
-            if glowOn {
+            if profileStore.profile.islandGlowEnabled {
                 Button(L("Apply changes")) { applyIslandGlow(enabled: true) }
             }
         } header: {
@@ -184,19 +253,12 @@ struct RemoteView: View {
 
     private var statusTimeFormatSection: some View {
         Section {
-            Toggle(L("Custom time format on"), isOn: $clockFmtOn)
-                .onChange(of: clockFmtOn) { v in
-                    run(v ? "Status Bar Time Format" : "Restore Status Clock") {
-                        let result = lara_status_clock(mgr.sbProc, v, statusBarTimeFormat) ?? "No result"
-                        DispatchQueue.main.async { statusClockResult = result }
-                        return result
-                    }
-                }
+            Toggle(L("Custom time format on"), isOn: clockFmtOn)
             TextField(L("Date format (e.g. HH:mm:ss)"), text: $statusBarTimeFormat)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
             Button(L("Use HH:mm:ss")) { statusBarTimeFormat = "HH:mm:ss" }
-            if clockFmtOn {
+            if profileStore.profile.statusClockFormatEnabled {
                 Button(L("Apply changes")) {
                     run("Status Bar Time Format") {
                         let result = lara_status_clock(mgr.sbProc, true, statusBarTimeFormat) ?? "No result"
@@ -221,6 +283,7 @@ struct RemoteView: View {
     private var layoutSection: some View {
         Section {
             Button {
+                profileStore.update { $0.hideIconLabelsEnabled = true }
                 run("Hide Icon Labels") {
                     let hidden = hide_icon_labels(mgr.sbProc)
                     return "hide_icon_labels() -> \(hidden)"
@@ -229,48 +292,58 @@ struct RemoteView: View {
                 Text(L("Hide Icon Labels"))
             }
 
-            Stepper(value: $hsColumns, in: 1...10) {
+            Stepper(value: hsColumnsBinding, in: 1...10) {
                 HStack {
                     Text(L("Home screen columns"))
                     Spacer()
-                    Text("\(hsColumns)").foregroundColor(.secondary).monospacedDigit()
+                    Text("\(profileStore.profile.homeGridColumns)").foregroundColor(.secondary).monospacedDigit()
                 }
             }
-            Stepper(value: $hsRows, in: 1...10) {
+            Stepper(value: hsRowsBinding, in: 1...10) {
                 HStack {
                     Text(L("Home screen rows"))
                     Spacer()
-                    Text("\(hsRows)").foregroundColor(.secondary).monospacedDigit()
+                    Text("\(profileStore.profile.homeGridRows)").foregroundColor(.secondary).monospacedDigit()
                 }
             }
             Button {
-                run("Patch Home Screen Grid \(hsColumns)x\(hsRows)") {
-                    return patch_homescreen_grid(mgr.sbProc, Int32(hsColumns), Int32(hsRows))
-                        ? "patch_homescreen_grid(\(hsColumns), \(hsRows)) -> ok"
-                        : "patch_homescreen_grid(\(hsColumns), \(hsRows)) -> failed"
+                let cols = profileStore.profile.homeGridColumns
+                let rows = profileStore.profile.homeGridRows
+                run("Patch Home Screen Grid \(cols)x\(rows)") {
+                    let ok = patch_homescreen_grid(mgr.sbProc, Int32(cols), Int32(rows))
+                    if ok {
+                        profileStore.update { $0.homeGridEnabled = true }
+                    }
+                    return ok
+                        ? "patch_homescreen_grid(\(cols), \(rows)) -> ok"
+                        : "patch_homescreen_grid(\(cols), \(rows)) -> failed"
                 }
             } label: {
                 Text(L("Apply Home Screen Grid"))
             }
 
-            Stepper(value: $columns, in: 1...dockMaxColumns) {
+            Stepper(value: dockColumnsBinding, in: 1...dockMaxColumns) {
                 HStack {
                     Text(L("Dock columns"))
                     Spacer()
-                    Text("\(columns)").foregroundColor(.secondary).monospacedDigit()
+                    Text("\(profileStore.profile.dockColumns)").foregroundColor(.secondary).monospacedDigit()
                 }
             }
             .onChange(of: rcdockunlimited) { _ in
-                if !rcdockunlimited, columns > 10 {
-                    columns = 10
+                if !rcdockunlimited, profileStore.profile.dockColumns > 10 {
+                    profileStore.update { $0.dockColumns = 10 }
                 }
             }
             Button {
-                run("Apply Dock Columns=\(columns)") {
-                    let result = set_dock_icon_count(mgr.sbProc, Int32(columns))
+                let cols = profileStore.profile.dockColumns
+                run("Apply Dock Columns=\(cols)") {
+                    let result = set_dock_icon_count(mgr.sbProc, Int32(cols))
+                    if result == 0 {
+                        profileStore.update { $0.dockColumnsEnabled = true }
+                    }
                     return result == 0
-                        ? "set_dock_icon_count(\(columns)) -> ok"
-                        : "set_dock_icon_count(\(columns)) -> failed (\(result))"
+                        ? "set_dock_icon_count(\(cols)) -> ok"
+                        : "set_dock_icon_count(\(cols)) -> failed (\(result))"
                 }
             } label: {
                 Text(L("Apply Dock Columns"))
@@ -279,23 +352,15 @@ struct RemoteView: View {
             Button {
                 run("Enable Upside Down") {
                     let result = enable_upside_down(mgr.sbProc)
+                    if result == 0 {
+                        profileStore.update { $0.upsideDownEnabled = true }
+                    }
                     return result == 0
                         ? "enable_upside_down() -> ok"
                         : "enable_upside_down() -> failed (\(result))"
                 }
             } label: {
                 Text(L("Enable Upside Down"))
-            }
-
-            Button {
-                run("Enable Grid App Switcher") {
-                    let result = enable_grid_app_switcher(mgr.sbProc)
-                    return result == 0
-                        ? "enable_grid_app_switcher() -> ok"
-                        : "enable_grid_app_switcher() -> failed (\(result))"
-                }
-            } label: {
-                Text(L("Enable Grid App Switcher (Broken animation)"))
             }
         } header: {
             HeaderLabel(text: "Layout", icon: "square.grid.3x3")
@@ -404,7 +469,7 @@ struct RemoteView: View {
         }
     }
 
-    // MARK: - Extras (YouTube + Respring)
+    // MARK: - Extras (YouTube)
 
     private var extrasSection: some View {
         Section {
@@ -419,13 +484,6 @@ struct RemoteView: View {
                 }
             } label: {
                 Text(L("Generic Youtube Tweaks"))
-            }
-            .disabled(!mgr.rcready)
-
-            Button {
-                _ = mgr.rccall(name: "exit", args: [0], timeout: 100)
-            } label: {
-                Text(L("Respring"))
             }
             .disabled(!mgr.rcready)
         } header: {
@@ -494,9 +552,7 @@ struct RemoteView: View {
     }
 
     private func applyIslandGlow(enabled: Bool) {
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        guard UIColor(islandGlowColor).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
-        let r = Double(red), g = Double(green), b = Double(blue)
+        let (r, g, b) = TweakProfileStore.hexToRGB(profileStore.profile.islandGlowColorHex)
         let radius = islandGlowRadius, opacity = islandGlowOpacity, keepVisible = islandGlowKeepVisible
         run(enabled ? "Dynamic Island Glow" : "Restore Island Shadow") {
             dynamic_island_apply_native(mgr.sbProc, enabled, r, g, b, radius, opacity, keepVisible) ?? "Island Glow: failed to apply."
