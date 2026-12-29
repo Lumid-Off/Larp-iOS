@@ -657,6 +657,13 @@ final class laramgr: ObservableObject {
                 // retry still rebuilds RemoteCall instead of dropping it until
                 // respring/reboot.
                 self.rcLastError = "Background resume failed (\(result)); retrying."
+                // Retry only when a RemoteCall session actually needs the
+                // carrier back. With hadRc=0 there is nothing to rebuild: each
+                // retry runs ds_resume_carrier() (SOCKET_CARRIER probe + ANE
+                // clone loads), and the resulting ANE model churn breaks the
+                // procbyname walk (name reads fail transiently -> 2.5+ min
+                // crawl vs the 20s rc init watchdog) and panics aned.
+                guard self.wasRcReadyBeforeLifecycle else { return }
                 self.logmsg("lifecycle foreground: resume failed (\(result)); scheduling retry")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     guard let self, self.sceneIsActive, self.dsready,
