@@ -2,10 +2,14 @@
 //  SavedTweaksView.swift
 //  lara
 //
-//  One-tap Re-apply & Reset All UI backed by TweakProfileStore.
+//  Two-phase respring-aware Re-apply, Panic Guard, Pause Live Tweaks,
+//  Backup Manager, JSON Profile Export/Import & one-tap Reset All.
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Home Tab Section
 
 struct SavedTweaksSection: View {
     @ObservedObject var mgr: laramgr
@@ -15,18 +19,49 @@ struct SavedTweaksSection: View {
     @State private var summary: TweakBatchSummary?
     @State private var showSummary = false
 
-    private var hasAnyCapability: Bool {
-        mgr.vfsready || mgr.sbxready || mgr.rcready || mgr.dsready
-    }
+    private var canRunPhase1: Bool { mgr.vfsready || mgr.sbxready }
+    private var canRunPhase2: Bool { mgr.rcready || mgr.dsready }
 
     var body: some View {
+        let p1Count = store.phase1Items.count
+        let p2Count = store.phase2Items.count
+        let twoPhase = store.needsTwoPhaseFlow
+
         Section {
+            if let interrupted = store.interruptedTweakName {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(LF("Panic Guard: interrupted during %@", interrupted),
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(.orange)
+                    HStack(spacing: 12) {
+                        Button(L("Skip & Disable"), role: .destructive) {
+                            store.disableInterruptedTweak()
+                        }
+                        .font(.caption.weight(.semibold))
+                        Button(L("Dismiss")) {
+                            store.dismissInterruptedWarning()
+                        }
+                        .font(.caption)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
             NavigationLink {
                 SavedTweaksDetailView(mgr: mgr)
             } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: 8) {
                     Text(L("Saved Profile"))
                     Spacer()
+                    if twoPhase {
+                        Text(store.phase1AppliedThisBoot ? L("Step 2/2") : L("Step 1/2"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                    }
                     Text(store.activeCount > 0 ? LF("%d active", store.activeCount) : L("No saved tweaks"))
                         .font(.caption)
                         .foregroundColor(store.activeCount > 0 ? .accentColor : .secondary)
@@ -40,28 +75,41 @@ struct SavedTweaksSection: View {
             }
 
             if store.isRunning {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        ProgressView()
-                        Text(store.currentStep.isEmpty ? L("Working…") : L(store.currentStep))
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text("\(store.completedSteps)/\(store.totalSteps)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(.secondary)
-                    }
-                    ProgressView(value: Double(store.completedSteps), total: Double(max(store.totalSteps, 1)))
-                }
-                .padding(.vertical, 2)
+                batchProgressView(store: store)
             } else {
-                Button {
-                    runReapply()
-                } label: {
-                    Label(L("Re-apply Saved Tweaks"), systemImage: "arrow.clockwise.circle.fill")
-                        .fontWeight(.semibold)
+                if let next = store.nextRecommendedPhase {
+                    if next == .preRespring {
+                        Button {
+                            runPhase(.preRespring)
+                        } label: {
+                            Label(
+                                twoPhase
+                                    ? LF("Step 1/2: Apply Files & Fonts (%d)", p1Count)
+                                    : LF("Re-apply System Tweaks (%d)", p1Count),
+                                systemImage: "arrow.clockwise.circle.fill"
+                            )
+                            .fontWeight(.semibold)
+                        }
+                        .disabled(!canRunPhase1)
+                    } else {
+                        Button {
+                            runPhase(.live)
+                        } label: {
+                            Label(
+                                twoPhase
+                                    ? LF("Step 2/2: Apply Live / RC (%d)", p2Count)
+                                    : LF("Re-apply Live Tweaks (%d)", p2Count),
+                                systemImage: "sparkles"
+                            )
+                            .fontWeight(.semibold)
+                        }
+                        .disabled(!canRunPhase2)
+                    }
+                } else {
+                    Label(L("No saved tweaks to re-apply"), systemImage: "bookmark.slash")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
                 }
-                .disabled(store.activeCount == 0 || !hasAnyCapability)
 
                 Button(role: .destructive) {
                     confirmReset = true
@@ -73,17 +121,26 @@ struct SavedTweaksSection: View {
         } header: {
             HeaderLabel(text: "Saved Tweaks", icon: "bookmark.circle.fill")
         } footer: {
-            Text(L("Your selected tweaks are saved automatically. After a reboot or kernel panic, run setup and tap Re-apply Saved Tweaks to restore them in one tap."))
+            if twoPhase && !store.phase1AppliedThisBoot {
+                Text(L("Apply files & fonts first, then respring so iOS loads them. After respring, come back for Step 2 (live RemoteCall effects)."))
+            } else if twoPhase && store.phase1AppliedThisBoot {
+                Text(L("Step 1 already applied this boot. Ready to apply live RemoteCall tweaks (no respring needed)."))
+            } else {
+                Text(L("Selected tweaks are saved automatically for one-tap restore after a reboot or kernel panic."))
+            }
         }
         .alert(L("Reset all tweaks to default?"), isPresented: $confirmReset) {
             Button(L("Cancel"), role: .cancel) {}
             Button(L("Reset All"), role: .destructive) {
-                runReset()
+                store.resetAllToDefault(mgr: mgr) { result in
+                    summary = result
+                    showSummary = true
+                }
             }
         } message: {
             Text(L("This reverts active SpringBoard effects, VFS/font/color overwrites, and backed-up system preferences to stock defaults, then clears your saved tweak profile."))
         }
-        .alert(store.lastRunWasReset ? L("Reset Complete") : L("Re-apply Complete"), isPresented: $showSummary) {
+        .alert(alertTitle, isPresented: $showSummary) {
             if let s = summary, s.needsRespring {
                 Button(L("Respring")) { mgr.respring() }
                 Button(L("Later"), role: .cancel) {}
@@ -91,43 +148,31 @@ struct SavedTweaksSection: View {
                 Button(L("OK"), role: .cancel) {}
             }
         } message: {
-            Text(summaryMessage)
+            Text(summaryMessage(summary: summary, store: store))
         }
     }
 
-    private var summaryMessage: String {
-        guard let s = summary else { return "" }
-        var lines: [String] = []
-        if store.lastRunWasReset {
-            lines.append(LF("Restored: %d | Skipped: %d | Failed: %d", s.restoredCount, s.skippedCount, s.failedCount))
-        } else {
-            lines.append(LF("Applied: %d | Skipped: %d | Failed: %d", s.appliedCount, s.skippedCount, s.failedCount))
+    private var alertTitle: String {
+        if store.lastRunWasReset { return L("Reset Complete") }
+        if store.lastRunWasPause { return L("Live Tweaks Paused") }
+        if let s = summary, s.completedPhase == .preRespring, s.hasPendingLivePhase {
+            return L("Step 1 Complete — Respring Now")
         }
-        if s.needsReboot {
-            lines.append(L("A reboot is recommended for all changes to fully take effect."))
-        } else if s.needsRespring {
-            lines.append(L("Respring to apply visual changes."))
+        if let s = summary, s.completedPhase == .live {
+            return L("All Tweaks Restored")
         }
-        if s.skippedCount > 0 && !mgr.rcready {
-            lines.append(L("Tip: Initialize RemoteCall to re-apply SpringBoard effects."))
-        }
-        return lines.joined(separator: "\n")
+        return L("Re-apply Complete")
     }
 
-    private func runReapply() {
-        store.reapplyAll(mgr: mgr) { result in
-            summary = result
-            showSummary = true
-        }
-    }
-
-    private func runReset() {
-        store.resetAllToDefault(mgr: mgr) { result in
+    private func runPhase(_ phase: ReapplyPhase) {
+        store.reapply(phase: phase, mgr: mgr) { result in
             summary = result
             showSummary = true
         }
     }
 }
+
+// MARK: - Full Detail Screen
 
 struct SavedTweaksDetailView: View {
     @ObservedObject var mgr: laramgr
@@ -136,40 +181,91 @@ struct SavedTweaksDetailView: View {
     @State private var confirmReset = false
     @State private var summary: TweakBatchSummary?
     @State private var showSummary = false
+    @State private var showImporter = false
+    @State private var profileMessage: String?
+    @State private var exportURL: URL?
 
-    private var hasAnyCapability: Bool {
-        mgr.vfsready || mgr.sbxready || mgr.rcready || mgr.dsready
-    }
+    private var canRunPhase1: Bool { mgr.vfsready || mgr.sbxready }
+    private var canRunPhase2: Bool { mgr.rcready || mgr.dsready }
 
     var body: some View {
-        let items = store.activeSavedItems
+        let p1 = store.phase1Items
+        let p2 = store.phase2Items
+        let backupCount = store.savedBackupCount
+
         List {
+            if let interrupted = store.interruptedTweakName {
+                Section(header: HeaderLabel(text: "Panic Guard", icon: "exclamationmark.triangle.fill")) {
+                    Text(LF("Last re-apply was interrupted during \"%@\". Skip it if it triggered a panic or respring loop.", interrupted))
+                        .font(.footnote)
+                        .foregroundColor(.orange)
+                    Button(role: .destructive) {
+                        store.disableInterruptedTweak()
+                    } label: {
+                        Label(LF("Disable %@", interrupted), systemImage: "nosign")
+                    }
+                    Button(L("Dismiss Warning")) {
+                        store.dismissInterruptedWarning()
+                    }
+                }
+            }
+
             Section {
                 if store.isRunning {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            ProgressView()
-                            Text(store.currentStep.isEmpty ? L("Working…") : L(store.currentStep))
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(store.completedSteps)/\(store.totalSteps)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(.secondary)
-                        }
-                        ProgressView(value: Double(store.completedSteps), total: Double(max(store.totalSteps, 1)))
-                    }
-                    .padding(.vertical, 2)
+                    batchProgressView(store: store)
                 } else {
-                    Button {
-                        store.reapplyAll(mgr: mgr) { result in
-                            summary = result
-                            showSummary = true
+                    if !p1.isEmpty {
+                        Button {
+                            store.reapply(phase: .preRespring, mgr: mgr) { result in
+                                summary = result
+                                showSummary = true
+                            }
+                        } label: {
+                            HStack {
+                                Label(LF("Phase 1: Files & Fonts (%d)", p1.count), systemImage: "1.circle.fill")
+                                    .fontWeight(.semibold)
+                                Spacer()
+                                if store.phase1AppliedThisBoot {
+                                    Text(L("Done this boot"))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(.green)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(Color.green.opacity(0.14), in: Capsule())
+                                }
+                            }
                         }
-                    } label: {
-                        Label(L("Re-apply Saved Tweaks"), systemImage: "arrow.clockwise.circle.fill")
-                            .fontWeight(.semibold)
+                        .disabled(!canRunPhase1)
+
+                        Button {
+                            mgr.respring()
+                        } label: {
+                            Label(L("Respring Before Phase 2"), systemImage: "arrow.triangle.2.circlepath")
+                        }
                     }
-                    .disabled(items.isEmpty || !hasAnyCapability)
+
+                    if !p2.isEmpty {
+                        Button {
+                            store.reapply(phase: .live, mgr: mgr) { result in
+                                summary = result
+                                showSummary = true
+                            }
+                        } label: {
+                            Label(LF("Phase 2: Live / RemoteCall (%d)", p2.count), systemImage: "2.circle.fill")
+                                .fontWeight(.semibold)
+                        }
+                        .disabled(!canRunPhase2)
+
+                        Button {
+                            store.pauseLiveTweaks(mgr: mgr) { result in
+                                summary = result
+                                showSummary = true
+                            }
+                        } label: {
+                            Label(L("Pause Live Tweaks (Keep Profile)"), systemImage: "pause.circle")
+                        }
+                        .disabled(!mgr.rcready)
+                    }
 
                     Button(role: .destructive) {
                         confirmReset = true
@@ -179,12 +275,12 @@ struct SavedTweaksDetailView: View {
                     .disabled(!store.hasAnyBackupOrTrackedChange)
                 }
             } header: {
-                HeaderLabel(text: "Actions", icon: "bolt.circle")
+                HeaderLabel(text: "Restore Pipeline", icon: "bolt.circle")
             } footer: {
                 statusReadinessFooter
             }
 
-            if items.isEmpty {
+            if p1.isEmpty && p2.isEmpty {
                 Section {
                     VStack(spacing: 8) {
                         Image(systemName: "bookmark.slash")
@@ -192,7 +288,7 @@ struct SavedTweaksDetailView: View {
                             .foregroundColor(.secondary)
                         Text(L("No saved tweaks yet"))
                             .font(.headline)
-                        Text(L("Enable tweaks anywhere in the app and they will appear here for one-tap restore after a reboot or panic."))
+                        Text(L("Enable tweaks anywhere in the app and they will appear here for two-phase restore after a reboot or panic."))
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -201,37 +297,74 @@ struct SavedTweaksDetailView: View {
                     .padding(.vertical, 12)
                 }
             } else {
-                ForEach(TweakTier.allCases) { tier in
-                    let group = items.filter { $0.tier == tier }
-                    if !group.isEmpty {
-                        Section {
-                            ForEach(group) { item in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(L(item.title))
-                                            .font(.body)
-                                        Text(L(item.subtitle))
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    tierBadge(for: tier)
-                                }
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        item.forget()
-                                    } label: {
-                                        Label(L("Forget"), systemImage: "trash")
-                                    }
-                                }
-                            }
-                        } header: {
-                            HeaderLabel(text: tier.rawValue, icon: tier.icon)
-                        } footer: {
-                            Text(L(tier.lifetimeHint))
+                if !p1.isEmpty {
+                    Section {
+                        ForEach(p1) { item in
+                            savedItemRow(item)
                         }
+                    } header: {
+                        HeaderLabel(text: "Phase 1 · Files & System (Respring)", icon: "1.circle")
+                    } footer: {
+                        Text(L("Apply these first, then respring so iOS loads the modified files and preferences."))
                     }
                 }
+
+                if !p2.isEmpty {
+                    Section {
+                        ForEach(p2) { item in
+                            savedItemRow(item)
+                        }
+                    } header: {
+                        HeaderLabel(text: "Phase 2 · Live / RemoteCall", icon: "2.circle")
+                    } footer: {
+                        Text(L("Apply after respring. A respring clears these in-memory SpringBoard effects."))
+                    }
+                }
+            }
+
+            Section {
+                NavigationLink {
+                    BackupManagerView(mgr: mgr)
+                } label: {
+                    HStack {
+                        Label(L("System Backups"), systemImage: "externaldrive.badge.checkmark")
+                        Spacer()
+                        Text(LF("%d saved", backupCount))
+                            .font(.caption)
+                            .foregroundColor(backupCount > 0 ? .green : .secondary)
+                    }
+                }
+            } header: {
+                HeaderLabel(text: "Backups", icon: "externaldrive.fill")
+            } footer: {
+                Text(L("Inspect, create clean snapshots, or restore individual original system backups."))
+            }
+
+            Section {
+                if let exportURL {
+                    ShareLink(item: exportURL) {
+                        Label(L("Share Exported Profile (.json)"), systemImage: "square.and.arrow.up")
+                    }
+                } else {
+                    Button {
+                        exportURL = store.exportProfileFile()
+                        if exportURL == nil {
+                            profileMessage = L("Could not export profile.")
+                        }
+                    } label: {
+                        Label(L("Prepare Profile Export (.json)"), systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                Button {
+                    showImporter = true
+                } label: {
+                    Label(L("Import Profile (.json)"), systemImage: "square.and.arrow.down")
+                }
+            } header: {
+                HeaderLabel(text: "Profile File", icon: "doc.badge.gearshape")
+            } footer: {
+                Text(L("Keep a JSON copy in Files or iCloud so your tweak selections survive app reinstalls or re-signing."))
             }
 
             if !store.lastResults.isEmpty {
@@ -258,6 +391,29 @@ struct SavedTweaksDetailView: View {
             }
         }
         .navigationTitle(L("Saved Tweaks"))
+        .onAppear {
+            exportURL = store.exportProfileFile()
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                switch store.importProfile(from: url) {
+                case .success(let count):
+                    exportURL = store.exportProfileFile()
+                    profileMessage = LF("Imported profile (%d active tweak group(s)). Run Phase 1, respring, then Phase 2.", count)
+                case .failure(let error):
+                    profileMessage = LF("Import failed: %@", error.localizedDescription)
+                }
+            case .failure(let error):
+                profileMessage = error.localizedDescription
+            }
+        }
+        .alert(L("Profile"), isPresented: Binding(get: { profileMessage != nil }, set: { if !$0 { profileMessage = nil } })) {
+            Button(L("OK")) { profileMessage = nil }
+        } message: {
+            Text(profileMessage ?? "")
+        }
         .alert(L("Reset all tweaks to default?"), isPresented: $confirmReset) {
             Button(L("Cancel"), role: .cancel) {}
             Button(L("Reset All"), role: .destructive) {
@@ -269,7 +425,7 @@ struct SavedTweaksDetailView: View {
         } message: {
             Text(L("This reverts active SpringBoard effects, VFS/font/color overwrites, and backed-up system preferences to stock defaults, then clears your saved tweak profile."))
         }
-        .alert(store.lastRunWasReset ? L("Reset Complete") : L("Re-apply Complete"), isPresented: $showSummary) {
+        .alert(detailAlertTitle, isPresented: $showSummary) {
             if let s = summary, s.needsRespring {
                 Button(L("Respring")) { mgr.respring() }
                 Button(L("Later"), role: .cancel) {}
@@ -277,10 +433,36 @@ struct SavedTweaksDetailView: View {
                 Button(L("OK"), role: .cancel) {}
             }
         } message: {
-            if let s = summary {
-                Text(store.lastRunWasReset
-                     ? LF("Restored: %d | Skipped: %d | Failed: %d", s.restoredCount, s.skippedCount, s.failedCount)
-                     : LF("Applied: %d | Skipped: %d | Failed: %d", s.appliedCount, s.skippedCount, s.failedCount))
+            Text(summaryMessage(summary: summary, store: store))
+        }
+    }
+
+    private var detailAlertTitle: String {
+        if store.lastRunWasReset { return L("Reset Complete") }
+        if store.lastRunWasPause { return L("Live Tweaks Paused") }
+        if let s = summary, s.completedPhase == .preRespring, s.hasPendingLivePhase {
+            return L("Phase 1 Complete — Respring Now")
+        }
+        return L("Re-apply Complete")
+    }
+
+    private func savedItemRow(_ item: SavedTweakItem) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L(item.title))
+                    .font(.body)
+                Text(L(item.subtitle))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            tierBadge(for: item.tier)
+        }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                item.forget()
+            } label: {
+                Label(L("Forget"), systemImage: "trash")
             }
         }
     }
@@ -334,4 +516,188 @@ struct SavedTweaksDetailView: View {
         case .failed: return .red
         }
     }
+}
+
+// MARK: - Backup Manager View
+
+struct BackupManagerView: View {
+    @ObservedObject var mgr: laramgr
+    @ObservedObject private var store = TweakProfileStore.shared
+
+    @State private var entries: [BackupEntry] = []
+    @State private var working = false
+    @State private var confirmKind: BackupKind?
+    @State private var alertTitle = ""
+    @State private var alertBody = ""
+    @State private var alertRespring = false
+    @State private var showAlert = false
+
+    private static let formatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        return f
+    }()
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
+
+    var body: some View {
+        List {
+            Section {
+                Button {
+                    snapshotBackups()
+                } label: {
+                    HStack {
+                        Label(L("Create Missing Clean Backups"), systemImage: "plus.circle.fill")
+                        Spacer()
+                        if working { ProgressView() }
+                    }
+                }
+                .disabled(working || (!mgr.vfsready && !mgr.sbxready))
+            } header: {
+                HeaderLabel(text: "Snapshot", icon: "shield.checkered")
+            } footer: {
+                Text(L("Only captures backups that do not already exist. Existing original clean backups are never overwritten."))
+            }
+
+            Section(header: HeaderLabel(text: "Original Backups", icon: "externaldrive.fill")) {
+                ForEach(entries) { entry in
+                    HStack(spacing: 12) {
+                        Image(systemName: entry.exists ? "checkmark.circle.fill" : "circle.dashed")
+                            .foregroundColor(entry.exists ? .green : .secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L(entry.title))
+                                .font(.subheadline)
+                            if entry.exists {
+                                let sizeStr = Self.formatter.string(fromByteCount: entry.byteSize)
+                                let dateStr = entry.modifiedAt.map { Self.dateFormatter.string(from: $0) } ?? ""
+                                Text("\(entry.fileCount) file(s) · \(sizeStr)\(dateStr.isEmpty ? "" : " · \(dateStr)")")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Text(L("No backup yet"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if entry.exists {
+                            Button(L("Restore")) {
+                                confirmKind = entry.id
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .disabled(working || !entry.canRestoreNow)
+                        } else {
+                            Text(L(entry.requiredCapability))
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .navigationTitle(L("System Backups"))
+        .onAppear { reload() }
+        .alert(L("Restore original backup?"), isPresented: Binding(get: { confirmKind != nil }, set: { if !$0 { confirmKind = nil } })) {
+            Button(L("Cancel"), role: .cancel) { confirmKind = nil }
+            Button(L("Restore"), role: .destructive) {
+                if let kind = confirmKind {
+                    confirmKind = nil
+                    restore(kind)
+                }
+            }
+        } message: {
+            if let kind = confirmKind {
+                Text(LF("This restores \"%@\" from the saved original backup on disk.", L(kind.title)))
+            }
+        }
+        .alert(alertTitle, isPresented: $showAlert) {
+            if alertRespring {
+                Button(L("Respring")) { mgr.respring() }
+                Button(L("Later"), role: .cancel) {}
+            } else {
+                Button(L("OK"), role: .cancel) {}
+            }
+        } message: {
+            Text(alertBody)
+        }
+    }
+
+    private func reload() {
+        entries = store.inspectBackups(mgr: mgr)
+    }
+
+    private func snapshotBackups() {
+        working = true
+        store.snapshotMissingBackups(mgr: mgr) { _, message in
+            working = false
+            reload()
+            alertTitle = L("Backups")
+            alertBody = message
+            alertRespring = false
+            showAlert = true
+        }
+    }
+
+    private func restore(_ kind: BackupKind) {
+        working = true
+        store.restoreBackup(kind, mgr: mgr) { ok, message, needsRespring, needsReboot in
+            working = false
+            reload()
+            alertTitle = ok ? L("Backup Restored") : L("Restore Failed")
+            var body = L(message)
+            if needsReboot {
+                body += "\n" + L("Reboot to apply.")
+            } else if needsRespring {
+                body += "\n" + L("Respring to apply.")
+            }
+            alertBody = body
+            alertRespring = needsRespring
+            showAlert = true
+        }
+    }
+}
+
+// MARK: - Shared Helpers
+
+@ViewBuilder
+private func batchProgressView(store: TweakProfileStore) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+        HStack {
+            ProgressView()
+            Text(store.currentStep.isEmpty ? L("Working…") : L(store.currentStep))
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            Spacer()
+            Text("\(store.completedSteps)/\(store.totalSteps)")
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.secondary)
+        }
+        ProgressView(value: Double(store.completedSteps), total: Double(max(store.totalSteps, 1)))
+    }
+    .padding(.vertical, 2)
+}
+
+private func summaryMessage(summary: TweakBatchSummary?, store: TweakProfileStore) -> String {
+    guard let s = summary else { return "" }
+    var lines: [String] = []
+    if store.lastRunWasReset || store.lastRunWasPause {
+        lines.append(LF("Restored: %d | Skipped: %d | Failed: %d", s.restoredCount, s.skippedCount, s.failedCount))
+    } else {
+        lines.append(LF("Applied: %d | Skipped: %d | Failed: %d", s.appliedCount, s.skippedCount, s.failedCount))
+    }
+    if s.completedPhase == .preRespring && s.hasPendingLivePhase {
+        lines.append(L("Respring first so fonts and system files load, then return here and run Step 2 (Live / RemoteCall tweaks)."))
+    } else if s.needsReboot {
+        lines.append(L("A reboot is recommended for all changes to fully take effect."))
+    } else if s.needsRespring {
+        lines.append(L("Respring to apply visual changes."))
+    }
+    return lines.joined(separator: "\n")
 }

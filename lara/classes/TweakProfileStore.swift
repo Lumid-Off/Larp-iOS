@@ -2,14 +2,21 @@
 //  TweakProfileStore.swift
 //  lara
 //
-//  Centralized persistent profile for selected tweaks, enabling one-tap
-//  re-apply after reboot/panic/respring and one-tap reset to stock defaults.
+//  Centralized persistent profile for selected tweaks, enabling:
+//  - Two-phase respring-aware restore after reboot/panic
+//    (Phase 1: Files/Fonts/System -> Respring -> Phase 2: Live/RemoteCall)
+//  - Panic Guard (records in-flight tweak to skip if a kernel panic hits)
+//  - Pause Live Tweaks (temporarily revert live effects while keeping profile)
+//  - Original System Backup Manager (never overwrites existing clean backups)
+//  - JSON Profile Export / Import
+//  - One-tap Reset All to Default
 //
 
 import Foundation
 import Combine
 import SwiftUI
 import UIKit
+import Darwin
 import notify
 
 // MARK: - Data Model
@@ -67,12 +74,26 @@ struct TweakProfile: Codable, Equatable {
     var watchPairingOverrideEnabled: Bool = false
 }
 
-enum TweakTier: String, CaseIterable, Identifiable {
-    case springBoard = "SpringBoard / RemoteCall"
-    case vfs = "VFS / System Files"
-    case system = "Persistent System"
+enum ReapplyPhase: String, Identifiable {
+    case preRespring
+    case live
 
     var id: String { rawValue }
+}
+
+enum TweakTier: String, CaseIterable, Identifiable {
+    case vfs = "VFS / System Files"
+    case system = "Persistent System"
+    case springBoard = "SpringBoard / RemoteCall"
+
+    var id: String { rawValue }
+
+    var phase: ReapplyPhase {
+        switch self {
+        case .vfs, .system: return .preRespring
+        case .springBoard: return .live
+        }
+    }
 
     var icon: String {
         switch self {
@@ -84,9 +105,9 @@ enum TweakTier: String, CaseIterable, Identifiable {
 
     var lifetimeHint: String {
         switch self {
-        case .springBoard: return "Cleared on respring or reboot. Needs RemoteCall."
-        case .vfs: return "Cleared on reboot or panic. Needs VFS."
-        case .system: return "Survives reboot. Reverted by Reset All."
+        case .springBoard: return "Apply AFTER respring. Cleared on respring or reboot."
+        case .vfs: return "Apply FIRST, then respring. Cleared on reboot or panic."
+        case .system: return "Apply FIRST, then respring. Survives reboot; reverted by Reset All."
         }
     }
 }
@@ -120,7 +141,76 @@ struct TweakBatchSummary {
     let failedCount: Int
     let needsRespring: Bool
     let needsReboot: Bool
+    let completedPhase: ReapplyPhase?
+    let hasPendingLivePhase: Bool
     let results: [TweakBatchResult]
+}
+
+// MARK: - Backup Manager Types
+
+enum BackupKind: String, CaseIterable, Identifiable {
+    case mobileGestalt
+    case globalPrefs
+    case preferenceStore
+    case featureFlags
+    case homeBar
+    case fonts
+    case systemColors
+    case passcode
+    case passcodeStyle
+    case callRecording
+    case supervision
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .mobileGestalt: return "MobileGestalt"
+        case .globalPrefs: return "GlobalPreferences (Liquid Glass)"
+        case .preferenceStore: return "System / Animation / Camera Prefs"
+        case .featureFlags: return "Feature Flags"
+        case .homeBar: return "Home Bar (Assets.car)"
+        case .fonts: return "Original System Fonts"
+        case .systemColors: return "SystemColors (DarkStandard.car)"
+        case .passcode: return "Passcode Theme Icons"
+        case .passcodeStyle: return "Passcode Style Digits"
+        case .callRecording: return "Call Recording Sounds"
+        case .supervision: return "Supervision Profile"
+        }
+    }
+
+    var requiredCapability: String {
+        switch self {
+        case .mobileGestalt, .passcode, .passcodeStyle, .callRecording, .supervision:
+            return "Needs SBX"
+        case .homeBar, .fonts, .systemColors, .globalPrefs, .preferenceStore, .featureFlags:
+            return "Needs VFS or SBX"
+        }
+    }
+}
+
+struct BackupEntry: Identifiable {
+    let id: BackupKind
+    let title: String
+    let exists: Bool
+    let fileCount: Int
+    let byteSize: Int64
+    let modifiedAt: Date?
+    let canRestoreNow: Bool
+    let requiredCapability: String
+}
+
+// MARK: - Export / Import Bundle
+
+struct TweakProfileBundle: Codable {
+    var version: Int = 1
+    var exportedAt: Date = Date()
+    var profile: TweakProfile
+    var stringParams: [String: String] = [:]
+    var doubleParams: [String: Double] = [:]
+    var intParams: [String: Int] = [:]
+    var boolParams: [String: Bool] = [:]
+    var dirtyZeroEnabledNames: [String] = []
 }
 
 // MARK: - Store & Batch Engine
@@ -135,10 +225,18 @@ final class TweakProfileStore: ObservableObject {
     @Published var totalSteps: Int = 0
     @Published var lastResults: [TweakBatchResult] = []
     @Published var lastRunWasReset: Bool = false
+    @Published var lastRunWasPause: Bool = false
+    @Published var interruptedTweakKey: String?
+    @Published var interruptedTweakName: String?
+    @Published private(set) var lastPhase1BootTime: Int64
 
     private let batchQueue = DispatchQueue(label: "com.lumid.larp.profile.batch", qos: .userInitiated)
     private let fm = FileManager.default
     private let defaults = UserDefaults.standard
+
+    private static let lastPhase1BootKey = "larp.profile.lastPhase1BootTime"
+    private static let inFlightKeyStorage = "larp.profile.inFlightKey"
+    private static let inFlightNameStorage = "larp.profile.inFlightName"
 
     static let systemColorPath = "/System/Library/PrivateFrameworks/CoreUI.framework/DesignLibrary-iOS.bundle/iOSRepositories/DarkStandard.car"
     static let homeBarAssetsPath = "/System/Library/PrivateFrameworks/MaterialKit.framework/Assets.car"
@@ -207,6 +305,31 @@ final class TweakProfileStore: ObservableObject {
         "/System/Library/Fonts/Core/ADTNumeric.ttc"
     ]
 
+    private static let exportStringKeys = [
+        "statusBarTimeFormat", "statusTintWiFi", "statusTintCellular", "statusTintNetwork",
+        "statusTintBattery", "animeClockTintHex", "ch_sbc_dock_bundle", "ch_autoclose_bundles",
+        "ch_lock_duration_seconds", "cy.powercuff.level", "SnowBoardLiteSelectedThemeID"
+    ]
+    private static let exportDoubleKeys = [
+        "homeSnowDensity", "homeSnowSize", "homeSnowSpeed", "animeClockScale", "animeClockOffset",
+        "nativeIslandGlowRadius", "nativeIslandGlowOpacity", "ch_drag_coefficient",
+        "ch_layout_left", "ch_layout_right", "ch_layout_top", "ch_layout_bottom",
+        "ch_layout_dock_left", "ch_layout_dock_right", "ch_layout_home_scale", "ch_layout_dock_scale",
+        "cy.flx.interval"
+    ]
+    private static let exportIntKeys = [
+        "iconShapeSelection", "ch_sbc_dock", "ch_sbc_cols", "ch_sbc_rows",
+        "ch_sbc_first_page", "ch_sbc_other_page", "cy.nano.max", "cy.nano.min",
+        "cy.nano.minChip", "cy.nano.minQuick", "cy.stage.slots"
+    ]
+    private static let exportBoolKeys = [
+        "homeSnowFillScreen", "animeClockAnimated", "animeClockSeconds", "animeClockTintEnabled",
+        "nativeIslandGlowKeepVisible", "larpFloatingDockRecent", "larpFloatingDockLibrary",
+        "ch_sbc_hide_labels", "ch_sbc_arrange", "ch_sbc_auto_dock", "SnowBoardLiteEnabled",
+        "LiveWPEnabled", "cy.flx.pulse", "cy.flx.unlock", "cy.flx.blockMusic",
+        "cy.flx.blockFlash", "cy.flx.blockLPM", "cy.flx.diag", "lara.ota.disabled"
+    ]
+
     private var docsURL: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
@@ -238,6 +361,19 @@ final class TweakProfileStore: ObservableObject {
             .appendingPathComponent("Original.plist")
     }
 
+    private var prefStoreBackupDir: URL {
+        docsURL.appendingPathComponent("LaraPreferenceBackups", isDirectory: true)
+    }
+
+    private var featureFlagBackupDir: URL {
+        prefStoreBackupDir.appendingPathComponent("FeatureFlags", isDirectory: true)
+    }
+
+    private var fontsBackupDir: URL {
+        docsURL.appendingPathComponent("Fonts", isDirectory: true)
+            .appendingPathComponent("Originals", isDirectory: true)
+    }
+
     private var supervisionBackupURL: URL {
         docsURL.appendingPathComponent("SupervisionBackup.plist")
     }
@@ -250,6 +386,10 @@ final class TweakProfileStore: ObservableObject {
         docsURL.appendingPathComponent("PasscodeBackups", isDirectory: true)
     }
 
+    private var passcodeStyleBackupDir: URL {
+        docsURL.appendingPathComponent("PasscodeStyleBackups", isDirectory: true)
+    }
+
     private init() {
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LarpTweakProfile.json")
@@ -259,17 +399,128 @@ final class TweakProfileStore: ObservableObject {
         } else {
             self.profile = TweakProfile()
         }
+        let d = UserDefaults.standard
+        let storedBoot = d.object(forKey: Self.lastPhase1BootKey) as? NSNumber
+        self.lastPhase1BootTime = storedBoot?.int64Value ?? 0
+        self.interruptedTweakKey = d.string(forKey: Self.inFlightKeyStorage)
+        self.interruptedTweakName = d.string(forKey: Self.inFlightNameStorage)
+    }
+
+    // MARK: - Boot Time & Two-Phase Helpers
+
+    static func currentBootTime() -> Int64 {
+        var mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
+        var boottime = timeval()
+        var size = MemoryLayout<timeval>.stride
+        guard sysctl(&mib, 2, &boottime, &size, nil, 0) == 0 else { return 0 }
+        return Int64(boottime.tv_sec)
+    }
+
+    var phase1Items: [SavedTweakItem] {
+        activeSavedItems.filter { $0.tier.phase == .preRespring }
+    }
+
+    var phase2Items: [SavedTweakItem] {
+        activeSavedItems.filter { $0.tier.phase == .live }
+    }
+
+    var phase1AppliedThisBoot: Bool {
+        let boot = Self.currentBootTime()
+        return boot > 0 && lastPhase1BootTime == boot
+    }
+
+    var needsTwoPhaseFlow: Bool {
+        !phase1Items.isEmpty && !phase2Items.isEmpty
+    }
+
+    var nextRecommendedPhase: ReapplyPhase? {
+        if !phase1Items.isEmpty && !phase1AppliedThisBoot {
+            return .preRespring
+        }
+        if !phase2Items.isEmpty {
+            return .live
+        }
+        if !phase1Items.isEmpty {
+            return .preRespring
+        }
+        return nil
+    }
+
+    private func setPhase1AppliedThisBoot(_ applied: Bool) {
+        let value = applied ? Self.currentBootTime() : 0
+        let apply = {
+            self.lastPhase1BootTime = value
+            self.defaults.set(NSNumber(value: value), forKey: Self.lastPhase1BootKey)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    private static func phase1Signature(_ p: TweakProfile) -> [String] {
+        [
+            "\(p.hideHomeBarEnabled)",
+            p.appliedFonts.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator: ";"),
+            p.systemColorOverrides.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator: ";"),
+            p.liquidGlassKeys.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value)" }.joined(separator: ";"),
+            "\(p.showHiddenIconsEnabled)",
+            "\(p.lockScreenDurationEnabled)",
+            "\(p.callRecordingSilenced)",
+            "\(p.watchPairingOverrideEnabled)"
+        ]
+    }
+
+    // MARK: - Panic Guard
+
+    private func markInFlight(key: String, name: String) {
+        defaults.set(key, forKey: Self.inFlightKeyStorage)
+        defaults.set(name, forKey: Self.inFlightNameStorage)
+        defaults.synchronize()
+    }
+
+    private func clearInFlight() {
+        defaults.removeObject(forKey: Self.inFlightKeyStorage)
+        defaults.removeObject(forKey: Self.inFlightNameStorage)
+        defaults.synchronize()
+        let clearUI = {
+            self.interruptedTweakKey = nil
+            self.interruptedTweakName = nil
+        }
+        if Thread.isMainThread {
+            clearUI()
+        } else {
+            DispatchQueue.main.async(execute: clearUI)
+        }
+    }
+
+    func dismissInterruptedWarning() {
+        clearInFlight()
+    }
+
+    func disableInterruptedTweak() {
+        if let key = interruptedTweakKey,
+           let item = activeSavedItems.first(where: { $0.id == key }) {
+            item.forget()
+        }
+        clearInFlight()
     }
 
     // MARK: - Persistence
 
     func update(_ mutate: @escaping (inout TweakProfile) -> Void) {
         let apply = {
-            var copy = self.profile
+            let previous = self.profile
+            var copy = previous
             mutate(&copy)
-            if copy != self.profile {
+            if copy != previous {
+                let phase1Changed = Self.phase1Signature(previous) != Self.phase1Signature(copy)
                 self.profile = copy
                 self.saveLocked(copy)
+                if phase1Changed {
+                    self.setPhase1AppliedThisBoot(false)
+                }
             }
         }
         if Thread.isMainThread {
@@ -279,8 +530,13 @@ final class TweakProfileStore: ObservableObject {
         }
     }
 
-    func notifyExternalDefaultsChanged() {
-        let notify = { self.objectWillChange.send() }
+    func notifyExternalDefaultsChanged(phase1Changed: Bool = false) {
+        let notify = {
+            if phase1Changed {
+                self.setPhase1AppliedThisBoot(false)
+            }
+            self.objectWillChange.send()
+        }
         if Thread.isMainThread {
             notify()
         } else {
@@ -322,14 +578,18 @@ final class TweakProfileStore: ObservableObject {
     }
 
     private var hasFontBackups: Bool {
-        let dir = docsURL.appendingPathComponent("Fonts/Originals", isDirectory: true)
-        let files = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        let files = (try? fm.contentsOfDirectory(atPath: fontsBackupDir.path)) ?? []
         return !files.isEmpty
     }
 
     private var hasPasscodeBackups: Bool {
         let files = (try? fm.contentsOfDirectory(atPath: passcodeBackupDir.path)) ?? []
         return !files.isEmpty
+    }
+
+    private var hasPasscodeStyleBackups: Bool {
+        let files = (try? fm.contentsOfDirectory(atPath: passcodeStyleBackupDir.path)) ?? []
+        return files.contains { $0.hasSuffix(".orig") }
     }
 
     private var hasCallRecordingBackups: Bool {
@@ -343,7 +603,55 @@ final class TweakProfileStore: ObservableObject {
         var items: [SavedTweakItem] = []
         let p = profile
 
-        // Tier: SpringBoard / RemoteCall
+        // Phase 1: VFS / System Files
+        let dz = enabledDirtyZeroTweaks()
+        if !dz.isEmpty {
+            items.append(SavedTweakItem(id: "dirtyZero", title: "dirtyZero Tweaks", subtitle: "\(dz.count) enabled", tier: .vfs) { [weak self] in
+                self?.resetDirtyZeroSelection()
+                self?.notifyExternalDefaultsChanged(phase1Changed: true)
+            })
+        }
+        if p.hideHomeBarEnabled {
+            items.append(SavedTweakItem(id: "hideHomeBar", title: "Hide Home Bar", subtitle: "MaterialKit Assets.car", tier: .vfs) { [weak self] in self?.update { $0.hideHomeBarEnabled = false } })
+        }
+        if !p.appliedFonts.isEmpty {
+            items.append(SavedTweakItem(id: "fonts", title: "Custom Fonts", subtitle: "\(p.appliedFonts.count) target(s)", tier: .vfs) { [weak self] in self?.update { $0.appliedFonts = [:] } })
+        }
+        if !p.systemColorOverrides.isEmpty {
+            items.append(SavedTweakItem(id: "systemColors", title: "SystemColor Overrides", subtitle: "\(p.systemColorOverrides.count) color(s)", tier: .vfs) { [weak self] in self?.update { $0.systemColorOverrides = [:] } })
+        }
+
+        // Phase 1: Persistent System
+        if !p.liquidGlassKeys.isEmpty {
+            items.append(SavedTweakItem(id: "liquidGlass", title: "Liquid Glass", subtitle: "\(p.liquidGlassKeys.count) key(s)", tier: .system) { [weak self] in self?.update { $0.liquidGlassKeys = [:] } })
+        }
+        if p.showHiddenIconsEnabled {
+            items.append(SavedTweakItem(id: "showHiddenIcons", title: "Show Hidden Icons", subtitle: "SBIconVisibility", tier: .system) { [weak self] in self?.update { $0.showHiddenIconsEnabled = false } })
+        }
+        if p.lockScreenDurationEnabled {
+            let secs = defaults.string(forKey: "ch_lock_duration_seconds") ?? "30"
+            items.append(SavedTweakItem(id: "lockScreenDuration", title: "Lock Screen Duration", subtitle: "\(secs)s", tier: .system) { [weak self] in self?.update { $0.lockScreenDurationEnabled = false } })
+        }
+        if defaults.bool(forKey: "lara.ota.disabled") {
+            items.append(SavedTweakItem(id: "otaDisabled", title: "OTA Updates Blocked", subtitle: "launchd disabled.plist", tier: .system) { [weak self] in
+                self?.defaults.set(false, forKey: "lara.ota.disabled")
+                self?.notifyExternalDefaultsChanged(phase1Changed: true)
+            })
+        }
+        if defaults.bool(forKey: "lara.screentime.disabled") {
+            items.append(SavedTweakItem(id: "screenTimeDisabled", title: "Screen Time Disabled", subtitle: "launchd disabled.plist", tier: .system) { [weak self] in
+                self?.defaults.set(false, forKey: "lara.screentime.disabled")
+                self?.notifyExternalDefaultsChanged(phase1Changed: true)
+            })
+        }
+        if p.callRecordingSilenced {
+            items.append(SavedTweakItem(id: "callRecording", title: "Call Recording Sound", subtitle: "Disclosure sounds silenced", tier: .system) { [weak self] in self?.update { $0.callRecordingSilenced = false } })
+        }
+        if p.watchPairingOverrideEnabled {
+            items.append(SavedTweakItem(id: "watchPairing", title: "Watch Pairing Override", subtitle: "NanoRegistry range", tier: .system) { [weak self] in self?.update { $0.watchPairingOverrideEnabled = false } })
+        }
+
+        // Phase 2: SpringBoard / RemoteCall
         if p.snowEnabled {
             items.append(SavedTweakItem(
                 id: "snow", title: "Home Screen Snow",
@@ -502,54 +810,6 @@ final class TweakProfileStore: ObservableObject {
             })
         }
 
-        // Tier: VFS / System Files
-        let dz = enabledDirtyZeroTweaks()
-        if !dz.isEmpty {
-            items.append(SavedTweakItem(id: "dirtyZero", title: "dirtyZero Tweaks", subtitle: "\(dz.count) enabled", tier: .vfs) { [weak self] in
-                self?.resetDirtyZeroSelection()
-                self?.notifyExternalDefaultsChanged()
-            })
-        }
-        if p.hideHomeBarEnabled {
-            items.append(SavedTweakItem(id: "hideHomeBar", title: "Hide Home Bar", subtitle: "MaterialKit Assets.car", tier: .vfs) { [weak self] in self?.update { $0.hideHomeBarEnabled = false } })
-        }
-        if !p.appliedFonts.isEmpty {
-            items.append(SavedTweakItem(id: "fonts", title: "Custom Fonts", subtitle: "\(p.appliedFonts.count) target(s)", tier: .vfs) { [weak self] in self?.update { $0.appliedFonts = [:] } })
-        }
-        if !p.systemColorOverrides.isEmpty {
-            items.append(SavedTweakItem(id: "systemColors", title: "SystemColor Overrides", subtitle: "\(p.systemColorOverrides.count) color(s)", tier: .vfs) { [weak self] in self?.update { $0.systemColorOverrides = [:] } })
-        }
-
-        // Tier: Persistent System
-        if !p.liquidGlassKeys.isEmpty {
-            items.append(SavedTweakItem(id: "liquidGlass", title: "Liquid Glass", subtitle: "\(p.liquidGlassKeys.count) key(s)", tier: .system) { [weak self] in self?.update { $0.liquidGlassKeys = [:] } })
-        }
-        if p.showHiddenIconsEnabled {
-            items.append(SavedTweakItem(id: "showHiddenIcons", title: "Show Hidden Icons", subtitle: "SBIconVisibility", tier: .system) { [weak self] in self?.update { $0.showHiddenIconsEnabled = false } })
-        }
-        if p.lockScreenDurationEnabled {
-            let secs = defaults.string(forKey: "ch_lock_duration_seconds") ?? "30"
-            items.append(SavedTweakItem(id: "lockScreenDuration", title: "Lock Screen Duration", subtitle: "\(secs)s", tier: .system) { [weak self] in self?.update { $0.lockScreenDurationEnabled = false } })
-        }
-        if defaults.bool(forKey: "lara.ota.disabled") {
-            items.append(SavedTweakItem(id: "otaDisabled", title: "OTA Updates Blocked", subtitle: "launchd disabled.plist", tier: .system) { [weak self] in
-                self?.defaults.set(false, forKey: "lara.ota.disabled")
-                self?.notifyExternalDefaultsChanged()
-            })
-        }
-        if defaults.bool(forKey: "lara.screentime.disabled") {
-            items.append(SavedTweakItem(id: "screenTimeDisabled", title: "Screen Time Disabled", subtitle: "launchd disabled.plist", tier: .system) { [weak self] in
-                self?.defaults.set(false, forKey: "lara.screentime.disabled")
-                self?.notifyExternalDefaultsChanged()
-            })
-        }
-        if p.callRecordingSilenced {
-            items.append(SavedTweakItem(id: "callRecording", title: "Call Recording Sound", subtitle: "Disclosure sounds silenced", tier: .system) { [weak self] in self?.update { $0.callRecordingSilenced = false } })
-        }
-        if p.watchPairingOverrideEnabled {
-            items.append(SavedTweakItem(id: "watchPairing", title: "Watch Pairing Override", subtitle: "NanoRegistry range", tier: .system) { [weak self] in self?.update { $0.watchPairingOverrideEnabled = false } })
-        }
-
         return items
     }
 
@@ -564,15 +824,20 @@ final class TweakProfileStore: ObservableObject {
         if fm.fileExists(atPath: gestaltBackupURL.path) { return true }
         if fm.fileExists(atPath: mgExtrasOriginalURL.path) { return true }
         if fm.fileExists(atPath: supervisionBackupURL.path) { return true }
-        if hasSystemColorBackup || hasFontBackups || hasPasscodeBackups || hasCallRecordingBackups { return true }
+        if hasSystemColorBackup || hasFontBackups || hasPasscodeBackups || hasPasscodeStyleBackups || hasCallRecordingBackups { return true }
         if PreferenceStore.shared.hasBackup(domains: Set(PrefDomain.allCases)) { return true }
         if PreferenceStore.shared.hasAnyFeatureFlagBackup { return true }
         return false
     }
 
-    // MARK: - Re-apply All Saved Tweaks
+    // MARK: - Phase-Split Re-apply
 
     func reapplyAll(mgr: laramgr, completion: @escaping (TweakBatchSummary) -> Void) {
+        let phase = nextRecommendedPhase ?? .live
+        reapply(phase: phase, mgr: mgr, completion: completion)
+    }
+
+    func reapply(phase: ReapplyPhase, mgr: laramgr, completion: @escaping (TweakBatchSummary) -> Void) {
         guard !isRunning else { return }
         let snapshot = profile
         let dzTweaks = enabledDirtyZeroTweaks()
@@ -580,6 +845,7 @@ final class TweakProfileStore: ObservableObject {
         let sblActive = snowBoardLiteActive
         let liveWP = liveWPActive
         let pcLevel = powercuffLevel
+        let hasLivePhase = !phase2Items.isEmpty
         let generation = mgr.lifecycleGeneration
         let canUseRC = mgr.rcready && !mgr.appInBackground && !mgr.lifecycleTeardownInFlight
             && !mgr.backgroundSuspendInFlight && mgr.sbProc != nil && !(mgr.sbProc?.isBroken ?? true)
@@ -588,37 +854,40 @@ final class TweakProfileStore: ObservableObject {
         cySyncVarRW(mgr)
 
         var stepCount = 0
-        if !dzTweaks.isEmpty { stepCount += 1 }
-        if snapshot.hideHomeBarEnabled { stepCount += 1 }
-        stepCount += snapshot.appliedFonts.count
-        if !snapshot.systemColorOverrides.isEmpty { stepCount += 1 }
-        if !snapshot.liquidGlassKeys.isEmpty { stepCount += 1 }
-        if snapshot.showHiddenIconsEnabled { stepCount += 1 }
-        if snapshot.lockScreenDurationEnabled { stepCount += 1 }
-        if otaDisabled { stepCount += 1 }
-        if snapshot.callRecordingSilenced { stepCount += 1 }
-        if snapshot.watchPairingOverrideEnabled { stepCount += 1 }
-
-        let rcFlags: [Bool] = [
-            snapshot.snowEnabled, snapshot.animeClockEnabled, snapshot.gravityShakeEnabled,
-            snapshot.statusBarColorsEnabled, snapshot.islandGlowEnabled, snapshot.statusClockFormatEnabled,
-            snapshot.hideIconLabelsEnabled, snapshot.homeGridEnabled, snapshot.dockColumnsEnabled,
-            snapshot.upsideDownEnabled, snapshot.iconShapesEnabled, snapshot.floatingDockEnabled,
-            snapshot.dragCoefficientEnabled, snapshot.disableAppLibrary, snapshot.disableIconFlyIn,
-            snapshot.hideNewAppDots, snapshot.zeroWakeAnimation, snapshot.zeroBacklightFade,
-            snapshot.doubleTapToLock, snapshot.appSwitcherGridEnabled, snapshot.homeLayoutExtrasEnabled,
-            snapshot.sbCustomizerExtrasEnabled, snapshot.switcherAutoCloseEnabled,
-            sblActive, liveWP, snapshot.dynamicStageEnabled, snapshot.lockedPreviewsEnabled,
-            snapshot.fastLockXAlwaysOn, snapshot.silentAutomationsEnabled
-        ]
-        stepCount += rcFlags.filter { $0 }.count
-        if pcLevel != "off" { stepCount += 1 }
+        if phase == .preRespring {
+            if !dzTweaks.isEmpty { stepCount += 1 }
+            if snapshot.hideHomeBarEnabled { stepCount += 1 }
+            stepCount += snapshot.appliedFonts.count
+            if !snapshot.systemColorOverrides.isEmpty { stepCount += 1 }
+            if !snapshot.liquidGlassKeys.isEmpty { stepCount += 1 }
+            if snapshot.showHiddenIconsEnabled { stepCount += 1 }
+            if snapshot.lockScreenDurationEnabled { stepCount += 1 }
+            if otaDisabled { stepCount += 1 }
+            if snapshot.callRecordingSilenced { stepCount += 1 }
+            if snapshot.watchPairingOverrideEnabled { stepCount += 1 }
+        } else {
+            let rcFlags: [Bool] = [
+                snapshot.snowEnabled, snapshot.animeClockEnabled, snapshot.gravityShakeEnabled,
+                snapshot.statusBarColorsEnabled, snapshot.islandGlowEnabled, snapshot.statusClockFormatEnabled,
+                snapshot.hideIconLabelsEnabled, snapshot.homeGridEnabled, snapshot.dockColumnsEnabled,
+                snapshot.upsideDownEnabled, snapshot.iconShapesEnabled, snapshot.floatingDockEnabled,
+                snapshot.dragCoefficientEnabled, snapshot.disableAppLibrary, snapshot.disableIconFlyIn,
+                snapshot.hideNewAppDots, snapshot.zeroWakeAnimation, snapshot.zeroBacklightFade,
+                snapshot.doubleTapToLock, snapshot.appSwitcherGridEnabled, snapshot.homeLayoutExtrasEnabled,
+                snapshot.sbCustomizerExtrasEnabled, snapshot.switcherAutoCloseEnabled,
+                sblActive, liveWP, snapshot.dynamicStageEnabled, snapshot.lockedPreviewsEnabled,
+                snapshot.fastLockXAlwaysOn, snapshot.silentAutomationsEnabled
+            ]
+            stepCount += rcFlags.filter { $0 }.count
+            if pcLevel != "off" { stepCount += 1 }
+        }
 
         isRunning = true
         lastRunWasReset = false
+        lastRunWasPause = false
         completedSteps = 0
         totalSteps = max(stepCount, 1)
-        currentStep = L("Preparing…")
+        currentStep = phase == .preRespring ? L("Phase 1: Preparing files…") : L("Phase 2: Applying live tweaks…")
         lastResults = []
 
         batchQueue.async { [weak self] in
@@ -637,377 +906,467 @@ final class TweakProfileStore: ObservableObject {
                 }
             }
 
-            // ---- Tier A: VFS / SSV Overwrites ----
-            if !dzTweaks.isEmpty {
-                if mgr.vfsready {
-                    var pathsZeroed = 0
-                    for tweak in dzTweaks {
-                        for path in tweak.paths {
-                            if mgr.vfszeropage(at: path, dumb: true) { pathsZeroed += 1 }
+            func guarded(_ key: String, _ name: String, _ body: () -> (TweakBatchResult.Status, String)) {
+                self.markInFlight(key: key, name: name)
+                let (status, detail) = body()
+                report(name, status, detail)
+            }
+
+            if phase == .preRespring {
+                // ---- Phase 1, Tier A: VFS / SSV Overwrites ----
+                if !dzTweaks.isEmpty {
+                    if mgr.vfsready {
+                        guarded("dirtyZero", "dirtyZero") {
+                            var pathsZeroed = 0
+                            for tweak in dzTweaks {
+                                for path in tweak.paths {
+                                    if mgr.vfszeropage(at: path, dumb: true) { pathsZeroed += 1 }
+                                }
+                            }
+                            if pathsZeroed > 0 { needsRespring = true }
+                            return (pathsZeroed > 0 ? .applied : .failed, "\(pathsZeroed) file(s) zeroed")
+                        }
+                    } else {
+                        report("dirtyZero", .skipped, "Needs VFS")
+                    }
+                }
+
+                if snapshot.hideHomeBarEnabled {
+                    if mgr.vfsready {
+                        guarded("hideHomeBar", "Hide Home Bar") {
+                            if !self.fm.fileExists(atPath: self.homeBarBackupURL.path),
+                               let data = mgr.vfsread(path: Self.homeBarAssetsPath, maxSize: 32 * 1024 * 1024),
+                               !data.isEmpty {
+                                try? data.write(to: self.homeBarBackupURL, options: .atomic)
+                            }
+                            let ok = mgr.vfszeropage(at: Self.homeBarAssetsPath, dumb: true)
+                            if ok { needsRespring = true }
+                            return (ok ? .applied : .failed, ok ? "Assets.car zeroed" : "VFS zero failed")
+                        }
+                    } else {
+                        report("Hide Home Bar", .skipped, "Needs VFS")
+                    }
+                }
+
+                if !snapshot.appliedFonts.isEmpty {
+                    var anyApplied = false
+                    for (target, sourcePath) in snapshot.appliedFonts.sorted(by: { $0.key < $1.key }) {
+                        let targetName = (target as NSString).lastPathComponent
+                        guard mgr.vfsready || mgr.sbxready else {
+                            report("Font: \(targetName)", .skipped, "Needs VFS or SBX")
+                            continue
+                        }
+                        guard self.fm.fileExists(atPath: sourcePath) else {
+                            report("Font: \(targetName)", .failed, "Saved source font missing")
+                            continue
+                        }
+                        guarded("fonts", "Font: \(targetName)") {
+                            let res = FontOverwriteSafety.backupAndOverwrite(
+                                mgr: mgr, target: target, sourceURL: URL(fileURLWithPath: sourcePath)
+                            )
+                            if res.ok { anyApplied = true }
+                            return (res.ok ? .applied : .failed, res.message)
                         }
                     }
-                    needsRespring = true
-                    report("dirtyZero", pathsZeroed > 0 ? .applied : .failed, "\(pathsZeroed) file(s) zeroed")
-                } else {
-                    report("dirtyZero", .skipped, "VFS not ready")
-                }
-            }
-
-            if snapshot.hideHomeBarEnabled {
-                if mgr.vfsready {
-                    if !self.fm.fileExists(atPath: self.homeBarBackupURL.path),
-                       let data = mgr.vfsread(path: Self.homeBarAssetsPath, maxSize: 32 * 1024 * 1024),
-                       !data.isEmpty {
-                        try? data.write(to: self.homeBarBackupURL, options: .atomic)
-                    }
-                    let ok = mgr.vfszeropage(at: Self.homeBarAssetsPath, dumb: true)
-                    if ok { needsRespring = true }
-                    report("Hide Home Bar", ok ? .applied : .failed, ok ? "Assets.car zeroed" : "VFS zero failed")
-                } else {
-                    report("Hide Home Bar", .skipped, "VFS not ready")
-                }
-            }
-
-            if !snapshot.appliedFonts.isEmpty {
-                var anyApplied = false
-                for (target, sourcePath) in snapshot.appliedFonts.sorted(by: { $0.key < $1.key }) {
-                    let targetName = (target as NSString).lastPathComponent
-                    guard mgr.vfsready || mgr.sbxready else {
-                        report("Font: \(targetName)", .skipped, "VFS/SBX not ready")
-                        continue
-                    }
-                    guard self.fm.fileExists(atPath: sourcePath) else {
-                        report("Font: \(targetName)", .failed, "Saved source font missing")
-                        continue
-                    }
-                    let res = FontOverwriteSafety.backupAndOverwrite(
-                        mgr: mgr, target: target, sourceURL: URL(fileURLWithPath: sourcePath)
-                    )
-                    if res.ok { anyApplied = true }
-                    report("Font: \(targetName)", res.ok ? .applied : .failed, res.message)
-                }
-                if anyApplied {
-                    lara_flush_font_caches()
-                    needsRespring = true
-                }
-            }
-
-            if !snapshot.systemColorOverrides.isEmpty {
-                if mgr.vfsready || mgr.sbxready {
-                    let res = self.reapplySystemColors(mgr: mgr, overrides: snapshot.systemColorOverrides)
-                    if res.ok { needsRespring = true }
-                    report("SystemColors", res.ok ? .applied : .failed, res.message)
-                } else {
-                    report("SystemColors", .skipped, "VFS/SBX not ready")
-                }
-            }
-
-            // ---- Tier B: Persistent /var Tweaks ----
-            if !snapshot.liquidGlassKeys.isEmpty {
-                if mgr.sbxready || mgr.vfsready {
-                    let res = self.reapplyLiquidGlass(mgr: mgr, keys: snapshot.liquidGlassKeys)
-                    if res.ok { needsRespring = true }
-                    report("Liquid Glass", res.ok ? .applied : .failed, res.message)
-                } else {
-                    report("Liquid Glass", .skipped, "VFS/SBX not ready")
-                }
-            }
-
-            if snapshot.showHiddenIconsEnabled {
-                if mgr.sbxready || mgr.vfsready {
-                    let res = mgr.setplistvalue(path: fileloc.globalprefs.rawValue, key: ("SBIconVisibility", true), force: true)
-                    report("Show Hidden Icons", res.ok ? .applied : .failed, res.message)
-                } else {
-                    report("Show Hidden Icons", .skipped, "VFS/SBX not ready")
-                }
-            }
-
-            if snapshot.lockScreenDurationEnabled {
-                if mgr.sbxready || mgr.vfsready {
-                    let raw = self.defaults.string(forKey: "ch_lock_duration_seconds") ?? "30"
-                    let secs = max(1, Int64(raw.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 30)
-                    let res = mgr.setplistvalue(path: Self.lockDurationPrefsPath, key: ("SBMinimumLockscreenIdleTime", NSNumber(value: secs)), force: true)
-                    if res.ok {
-                        lara_flush_cfprefsd()
+                    if anyApplied {
+                        lara_flush_font_caches()
                         needsRespring = true
                     }
-                    report("Lock Screen Duration", res.ok ? .applied : .failed, res.ok ? "\(secs)s" : res.message)
-                } else {
-                    report("Lock Screen Duration", .skipped, "VFS/SBX not ready")
                 }
-            }
 
-            if otaDisabled {
-                if mgr.vfsready {
-                    let ok = ota_set_disabled(true)
-                    if ok { needsReboot = true }
-                    report("OTA Updates Blocked", ok ? .applied : .failed, ok ? "Reboot required" : "ota_set_disabled failed")
-                } else {
-                    report("OTA Updates Blocked", .skipped, "VFS not ready")
-                }
-            }
-
-            if snapshot.callRecordingSilenced {
-                if mgr.sbxready {
-                    let ok = self.applyCallRecordingSilence(mgr: mgr)
-                    report("Call Recording Sound", ok ? .applied : .failed, ok ? "Silenced" : "Failed to silence")
-                } else {
-                    report("Call Recording Sound", .skipped, "SBX not ready")
-                }
-            }
-
-            if snapshot.watchPairingOverrideEnabled {
-                if mgr.sbxready {
-                    let ok = self.applyWatchPairingOverride(mgr: mgr)
-                    report("Watch Pairing Override", ok ? .applied : .failed, ok ? "Written" : "Failed to write")
-                } else {
-                    report("Watch Pairing Override", .skipped, "SBX not ready")
-                }
-            }
-
-            // ---- Tier C: SpringBoard / RemoteCall Tweaks ----
-            if rcFlags.contains(true) {
-                if canUseRC, let proc = mgr.sbProc, mgr.lifecycleGeneration == generation, ch_remote_begin_operation() {
-                    defer { ch_remote_end_operation() }
-                    ch_remote_set_session(proc)
-                    let cyProc = Unmanaged.passUnretained(proc).toOpaque()
-
-                    if snapshot.snowEnabled {
-                        let d = self.defaultsDouble("homeSnowDensity", fallback: 20)
-                        let s = self.defaultsDouble("homeSnowSize", fallback: 4)
-                        let sp = self.defaultsDouble("homeSnowSpeed", fallback: 55)
-                        let fill = self.defaults.object(forKey: "homeSnowFillScreen") as? Bool ?? true
-                        let msg = lara_home_snow(proc, true, d, s, sp, fill) ?? "No result"
-                        let ok = !self.isRemoteCallFailure(msg)
-                        report("Home Screen Snow", ok ? .applied : .failed, msg)
-                    }
-                    if snapshot.animeClockEnabled {
-                        let anim = self.defaults.object(forKey: "animeClockAnimated") as? Bool ?? true
-                        let secs = self.defaults.bool(forKey: "animeClockSeconds")
-                        let scale = self.defaultsDouble("animeClockScale", fallback: 1.0)
-                        let tintOn = self.defaults.bool(forKey: "animeClockTintEnabled")
-                        let tintHex = tintOn ? (self.defaults.string(forKey: "animeClockTintHex") ?? "#FF9500") : nil
-                        let offset = self.defaultsDouble("animeClockOffset", fallback: 0.0)
-                        let msg = lara_flexclock(proc, true, anim, 92.0 * scale, offset, tintHex, secs) ?? "No result"
-                        let ok = !self.isRemoteCallFailure(msg)
-                        report("Anime Clock", ok ? .applied : .failed, msg)
-                    }
-                    if snapshot.gravityShakeEnabled {
-                        let msg = lara_gravity_toggle(proc) ?? "No result"
-                        let ok = !self.isRemoteCallFailure(msg)
-                        report("Gravity Shake Toggle", ok ? .applied : .failed, msg)
-                    }
-                    if snapshot.statusBarColorsEnabled {
-                        let palette: [String: String] = [
-                            "wifi": self.defaults.string(forKey: "statusTintWiFi") ?? "#39D5FF",
-                            "cellular": self.defaults.string(forKey: "statusTintCellular") ?? "#A783FF",
-                            "network": self.defaults.string(forKey: "statusTintNetwork") ?? "#FFB755",
-                            "battery": self.defaults.string(forKey: "statusTintBattery") ?? "#4BDF88"
-                        ]
-                        let json = (try? JSONSerialization.data(withJSONObject: palette)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-                        let msg = status_bar_apply_colors(proc, true, json) ?? "No result"
-                        let ok = !self.isRemoteCallFailure(msg)
-                        report("Status Bar Colors", ok ? .applied : .failed, msg)
-                    }
-                    if snapshot.islandGlowEnabled {
-                        let (r, g, b) = Self.hexToRGB(snapshot.islandGlowColorHex)
-                        let radius = self.defaultsDouble("nativeIslandGlowRadius", fallback: 18.0)
-                        let opacity = self.defaultsDouble("nativeIslandGlowOpacity", fallback: 0.8)
-                        let keep = self.defaults.object(forKey: "nativeIslandGlowKeepVisible") as? Bool ?? true
-                        let msg = dynamic_island_apply_native(proc, true, r, g, b, radius, opacity, keep) ?? "No result"
-                        let ok = !self.isRemoteCallFailure(msg)
-                        report("Dynamic Island Glow", ok ? .applied : .failed, msg)
-                    }
-                    if snapshot.statusClockFormatEnabled {
-                        let fmt = self.defaults.string(forKey: "statusBarTimeFormat") ?? "HH:mm"
-                        let msg = lara_status_clock(proc, true, fmt) ?? "No result"
-                        let ok = !self.isRemoteCallFailure(msg)
-                        report("Status Bar Time Format", ok ? .applied : .failed, msg)
-                    }
-                    if snapshot.hideIconLabelsEnabled {
-                        let hidden = hide_icon_labels(proc)
-                        report("Hide Icon Labels", .applied, "hide_icon_labels -> \(hidden)")
-                    }
-                    if snapshot.homeGridEnabled {
-                        let ok = patch_homescreen_grid(proc, Int32(snapshot.homeGridColumns), Int32(snapshot.homeGridRows))
-                        report("Home Screen Grid", ok ? .applied : .failed, "\(snapshot.homeGridColumns)×\(snapshot.homeGridRows)")
-                    }
-                    if snapshot.dockColumnsEnabled {
-                        let rc = set_dock_icon_count(proc, Int32(snapshot.dockColumns))
-                        report("Dock Columns", rc == 0 ? .applied : .failed, "columns=\(snapshot.dockColumns) rc=\(rc)")
-                    }
-                    if snapshot.upsideDownEnabled {
-                        let rc = enable_upside_down(proc)
-                        report("Upside Down Rotation", rc == 0 ? .applied : .failed, "rc=\(rc)")
-                    }
-                    if snapshot.iconShapesEnabled {
-                        let shape = Int32(max(0, min(2, self.defaults.integer(forKey: "iconShapeSelection"))))
-                        let msg = lara_icon_shapes(proc, true, shape) ?? "No result"
-                        let ok = msg.contains("mask applied")
-                        report("Icon Shapes", ok ? .applied : .failed, msg)
-                    }
-                    if snapshot.floatingDockEnabled {
-                        let ok = ch_floatingdock_apply()
-                        if ok {
-                            let recent = self.defaults.object(forKey: "larpFloatingDockRecent") as? Bool ?? true
-                            let lib = self.defaults.object(forKey: "larpFloatingDockLibrary") as? Bool ?? true
-                            _ = ch_floatingdock_set_options(recent, lib)
+                if !snapshot.systemColorOverrides.isEmpty {
+                    if mgr.vfsready || mgr.sbxready {
+                        guarded("systemColors", "SystemColors") {
+                            let res = self.reapplySystemColors(mgr: mgr, overrides: snapshot.systemColorOverrides)
+                            if res.ok { needsRespring = true }
+                            return (res.ok ? .applied : .failed, res.message)
                         }
-                        report("iPad Floating Dock", ok ? .applied : .failed, ok ? "Enabled" : "Failed")
+                    } else {
+                        report("SystemColors", .skipped, "Needs VFS or SBX")
                     }
-                    if snapshot.dragCoefficientEnabled {
-                        let raw = self.defaultsDouble("ch_drag_coefficient", fallback: 1.0)
-                        let clamped = raw.isFinite ? min(2.0, max(0.01, raw)) : 1.0
-                        let ok = ch_drag_coefficient_apply(clamped)
-                        report("Drag Coefficient", ok ? .applied : .failed, String(format: "%.2f", clamped))
-                    }
-                    if snapshot.disableAppLibrary {
-                        let ok = ch_disable_app_library()
-                        report("Disable App Library", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.disableIconFlyIn {
-                        let ok = ch_disable_icon_fly_in()
-                        report("Disable Icon Fly-In", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.hideNewAppDots {
-                        let ok = ch_hide_new_app_dots()
-                        report("Hide New App Dots", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.zeroWakeAnimation {
-                        let ok = ch_zero_wake_animation()
-                        report("Zero Wake Animation", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.zeroBacklightFade {
-                        let ok = ch_zero_backlight_fade()
-                        report("Zero Backlight Fade", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.doubleTapToLock {
-                        let ok = ch_double_tap_to_lock()
-                        report("Double-Tap to Lock", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.appSwitcherGridEnabled {
-                        let ok = ch_appswitchergrid_apply()
-                        report("App Switcher Grid", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.homeLayoutExtrasEnabled {
-                        ch_layout_prepare_device_info()
-                        let l = self.defaultsDouble("ch_layout_left", fallback: 0)
-                        let r = self.defaultsDouble("ch_layout_right", fallback: 0)
-                        let t = self.defaultsDouble("ch_layout_top", fallback: 0)
-                        let b = self.defaultsDouble("ch_layout_bottom", fallback: 0)
-                        let dl = self.defaultsDouble("ch_layout_dock_left", fallback: 0)
-                        let dr = self.defaultsDouble("ch_layout_dock_right", fallback: 0)
-                        let hs = self.defaultsDouble("ch_layout_home_scale", fallback: 100) / 100.0
-                        let ds = self.defaultsDouble("ch_layout_dock_scale", fallback: 100) / 100.0
-                        let ok = ch_layout_apply_in_session(l, r, t, b, dl, dr, hs, ds)
-                        report("Home Layout Extras", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.sbCustomizerExtrasEnabled {
-                        let dock = Int32(self.defaultsInt("ch_sbc_dock", fallback: 4))
-                        let cols = Int32(self.defaultsInt("ch_sbc_cols", fallback: 4))
-                        let rows = Int32(self.defaultsInt("ch_sbc_rows", fallback: 6))
-                        let hide = self.defaults.bool(forKey: "ch_sbc_hide_labels")
-                        let arrange = self.defaults.bool(forKey: "ch_sbc_arrange")
-                        let firstPage = Int32(self.defaultsInt("ch_sbc_first_page", fallback: 24))
-                        let otherPage = Int32(self.defaultsInt("ch_sbc_other_page", fallback: 24))
-                        let autoDock = self.defaults.bool(forKey: "ch_sbc_auto_dock")
-                        let bundle = (self.defaults.string(forKey: "ch_sbc_dock_bundle") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let ok = ch_sbcustomizer_apply(dock, cols, rows, hide, arrange, firstPage, otherPage, autoDock, bundle.isEmpty ? nil : (bundle as NSString).utf8String)
-                        if hide {
-                            _ = ch_sbcustomizer_swizzle_home_labels_hidden()
-                            _ = ch_sbcustomizer_hide_home_labels()
+                }
+
+                // ---- Phase 1, Tier B: Persistent /var Tweaks ----
+                if !snapshot.liquidGlassKeys.isEmpty {
+                    if mgr.sbxready || mgr.vfsready {
+                        guarded("liquidGlass", "Liquid Glass") {
+                            let res = self.reapplyLiquidGlass(mgr: mgr, keys: snapshot.liquidGlassKeys)
+                            if res.ok { needsRespring = true }
+                            return (res.ok ? .applied : .failed, res.message)
                         }
-                        if ok { needsRespring = true }
-                        report("SBCustomizer Extras", ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                    } else {
+                        report("Liquid Glass", .skipped, "Needs VFS or SBX")
                     }
-                    if snapshot.switcherAutoCloseEnabled {
-                        let list = self.defaults.string(forKey: "ch_autoclose_bundles") ?? ""
-                        if list.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            report("Switcher Auto-Close", .skipped, "No bundle IDs configured")
-                        } else {
-                            let ok = ch_autoclose_apply(list)
-                            report("Switcher Auto-Close", ok ? .applied : .failed, ok ? "Observers installed" : "Failed")
+                }
+
+                if snapshot.showHiddenIconsEnabled {
+                    if mgr.sbxready || mgr.vfsready {
+                        guarded("showHiddenIcons", "Show Hidden Icons") {
+                            let res = mgr.setplistvalue(path: fileloc.globalprefs.rawValue, key: ("SBIconVisibility", true), force: true)
+                            if res.ok { needsRespring = true }
+                            return (res.ok ? .applied : .failed, res.message)
+                        }
+                    } else {
+                        report("Show Hidden Icons", .skipped, "Needs VFS or SBX")
+                    }
+                }
+
+                if snapshot.lockScreenDurationEnabled {
+                    if mgr.sbxready || mgr.vfsready {
+                        guarded("lockScreenDuration", "Lock Screen Duration") {
+                            let raw = self.defaults.string(forKey: "ch_lock_duration_seconds") ?? "30"
+                            let secs = max(1, Int64(raw.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 30)
+                            let res = mgr.setplistvalue(path: Self.lockDurationPrefsPath, key: ("SBMinimumLockscreenIdleTime", NSNumber(value: secs)), force: true)
+                            if res.ok {
+                                lara_flush_cfprefsd()
+                                needsRespring = true
+                            }
+                            return (res.ok ? .applied : .failed, res.ok ? "\(secs)s" : res.message)
+                        }
+                    } else {
+                        report("Lock Screen Duration", .skipped, "Needs VFS or SBX")
+                    }
+                }
+
+                if otaDisabled {
+                    if mgr.vfsready {
+                        guarded("otaDisabled", "OTA Updates Blocked") {
+                            let ok = ota_set_disabled(true)
+                            if ok { needsReboot = true }
+                            return (ok ? .applied : .failed, ok ? "Reboot required" : "ota_set_disabled failed")
+                        }
+                    } else {
+                        report("OTA Updates Blocked", .skipped, "Needs VFS")
+                    }
+                }
+
+                if snapshot.callRecordingSilenced {
+                    if mgr.sbxready {
+                        guarded("callRecording", "Call Recording Sound") {
+                            let ok = self.applyCallRecordingSilence(mgr: mgr)
+                            if ok { needsRespring = true }
+                            return (ok ? .applied : .failed, ok ? "Silenced" : "Failed to silence")
+                        }
+                    } else {
+                        report("Call Recording Sound", .skipped, "Needs SBX")
+                    }
+                }
+
+                if snapshot.watchPairingOverrideEnabled {
+                    if mgr.sbxready {
+                        guarded("watchPairing", "Watch Pairing Override") {
+                            let ok = self.applyWatchPairingOverride(mgr: mgr)
+                            if ok { needsRespring = true }
+                            return (ok ? .applied : .failed, ok ? "Written" : "Failed to write")
+                        }
+                    } else {
+                        report("Watch Pairing Override", .skipped, "Needs SBX")
+                    }
+                }
+
+                let appliedCount = results.filter { $0.status == .applied }.count
+                if appliedCount > 0 {
+                    self.setPhase1AppliedThisBoot(true)
+                }
+            } else {
+                // ---- Phase 2, Tier C: Live SpringBoard / RemoteCall Tweaks ----
+                let rcFlags: [(Bool, String, String)] = [
+                    (snapshot.snowEnabled, "snow", "Home Screen Snow"),
+                    (snapshot.animeClockEnabled, "animeClock", "Anime Clock"),
+                    (snapshot.gravityShakeEnabled, "gravity", "Gravity Shake Toggle"),
+                    (snapshot.statusBarColorsEnabled, "statusBarColors", "Status Bar Colors"),
+                    (snapshot.islandGlowEnabled, "islandGlow", "Dynamic Island Glow"),
+                    (snapshot.statusClockFormatEnabled, "statusClockFormat", "Status Bar Time Format"),
+                    (snapshot.hideIconLabelsEnabled, "hideIconLabels", "Hide Icon Labels"),
+                    (snapshot.homeGridEnabled, "homeGrid", "Home Screen Grid"),
+                    (snapshot.dockColumnsEnabled, "dockColumns", "Dock Columns"),
+                    (snapshot.upsideDownEnabled, "upsideDown", "Upside Down Rotation"),
+                    (snapshot.iconShapesEnabled, "iconShapes", "Icon Shapes"),
+                    (snapshot.floatingDockEnabled, "floatingDock", "iPad Floating Dock"),
+                    (snapshot.dragCoefficientEnabled, "dragCoefficient", "Drag Coefficient"),
+                    (snapshot.disableAppLibrary, "disableAppLibrary", "Disable App Library"),
+                    (snapshot.disableIconFlyIn, "disableIconFlyIn", "Disable Icon Fly-In"),
+                    (snapshot.hideNewAppDots, "hideNewAppDots", "Hide New App Dots"),
+                    (snapshot.zeroWakeAnimation, "zeroWakeAnimation", "Zero Wake Animation"),
+                    (snapshot.zeroBacklightFade, "zeroBacklightFade", "Zero Backlight Fade"),
+                    (snapshot.doubleTapToLock, "doubleTapToLock", "Double-Tap to Lock"),
+                    (snapshot.appSwitcherGridEnabled, "appSwitcherGrid", "App Switcher Grid"),
+                    (snapshot.homeLayoutExtrasEnabled, "homeLayoutExtras", "Home Layout Extras"),
+                    (snapshot.sbCustomizerExtrasEnabled, "sbCustomizerExtras", "SBCustomizer Extras"),
+                    (snapshot.switcherAutoCloseEnabled, "switcherAutoClose", "Switcher Auto-Close"),
+                    (sblActive, "snowBoardLite", "SnowBoard Lite Theme"),
+                    (liveWP, "liveWP", "LiveWP Wallpaper"),
+                    (snapshot.dynamicStageEnabled, "dynamicStage", "Dynamic Stage Lite"),
+                    (snapshot.lockedPreviewsEnabled, "lockedPreviews", "Locked App Previews"),
+                    (snapshot.fastLockXAlwaysOn, "fastLockX", "FastLockX Always-On"),
+                    (snapshot.silentAutomationsEnabled, "silentAutomations", "Silent Automations")
+                ]
+
+                if rcFlags.contains(where: { $0.0 }) {
+                    if canUseRC, let proc = mgr.sbProc, mgr.lifecycleGeneration == generation, ch_remote_begin_operation() {
+                        defer { ch_remote_end_operation() }
+                        ch_remote_set_session(proc)
+                        let cyProc = Unmanaged.passUnretained(proc).toOpaque()
+
+                        if snapshot.snowEnabled {
+                            guarded("snow", "Home Screen Snow") {
+                                let d = self.defaultsDouble("homeSnowDensity", fallback: 20)
+                                let s = self.defaultsDouble("homeSnowSize", fallback: 4)
+                                let sp = self.defaultsDouble("homeSnowSpeed", fallback: 55)
+                                let fill = self.defaults.object(forKey: "homeSnowFillScreen") as? Bool ?? true
+                                let msg = lara_home_snow(proc, true, d, s, sp, fill) ?? "No result"
+                                return (!self.isRemoteCallFailure(msg) ? .applied : .failed, msg)
+                            }
+                        }
+                        if snapshot.animeClockEnabled {
+                            guarded("animeClock", "Anime Clock") {
+                                let anim = self.defaults.object(forKey: "animeClockAnimated") as? Bool ?? true
+                                let secs = self.defaults.bool(forKey: "animeClockSeconds")
+                                let scale = self.defaultsDouble("animeClockScale", fallback: 1.0)
+                                let tintOn = self.defaults.bool(forKey: "animeClockTintEnabled")
+                                let tintHex = tintOn ? (self.defaults.string(forKey: "animeClockTintHex") ?? "#FF9500") : nil
+                                let offset = self.defaultsDouble("animeClockOffset", fallback: 0.0)
+                                let msg = lara_flexclock(proc, true, anim, 92.0 * scale, offset, tintHex, secs) ?? "No result"
+                                return (!self.isRemoteCallFailure(msg) ? .applied : .failed, msg)
+                            }
+                        }
+                        if snapshot.gravityShakeEnabled {
+                            guarded("gravity", "Gravity Shake Toggle") {
+                                let msg = lara_gravity_toggle(proc) ?? "No result"
+                                return (!self.isRemoteCallFailure(msg) ? .applied : .failed, msg)
+                            }
+                        }
+                        if snapshot.statusBarColorsEnabled {
+                            guarded("statusBarColors", "Status Bar Colors") {
+                                let palette: [String: String] = [
+                                    "wifi": self.defaults.string(forKey: "statusTintWiFi") ?? "#39D5FF",
+                                    "cellular": self.defaults.string(forKey: "statusTintCellular") ?? "#A783FF",
+                                    "network": self.defaults.string(forKey: "statusTintNetwork") ?? "#FFB755",
+                                    "battery": self.defaults.string(forKey: "statusTintBattery") ?? "#4BDF88"
+                                ]
+                                let json = (try? JSONSerialization.data(withJSONObject: palette)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                                let msg = status_bar_apply_colors(proc, true, json) ?? "No result"
+                                return (!self.isRemoteCallFailure(msg) ? .applied : .failed, msg)
+                            }
+                        }
+                        if snapshot.islandGlowEnabled {
+                            guarded("islandGlow", "Dynamic Island Glow") {
+                                let (r, g, b) = Self.hexToRGB(snapshot.islandGlowColorHex)
+                                let radius = self.defaultsDouble("nativeIslandGlowRadius", fallback: 18.0)
+                                let opacity = self.defaultsDouble("nativeIslandGlowOpacity", fallback: 0.8)
+                                let keep = self.defaults.object(forKey: "nativeIslandGlowKeepVisible") as? Bool ?? true
+                                let msg = dynamic_island_apply_native(proc, true, r, g, b, radius, opacity, keep) ?? "No result"
+                                return (!self.isRemoteCallFailure(msg) ? .applied : .failed, msg)
+                            }
+                        }
+                        if snapshot.statusClockFormatEnabled {
+                            guarded("statusClockFormat", "Status Bar Time Format") {
+                                let fmt = self.defaults.string(forKey: "statusBarTimeFormat") ?? "HH:mm"
+                                let msg = lara_status_clock(proc, true, fmt) ?? "No result"
+                                return (!self.isRemoteCallFailure(msg) ? .applied : .failed, msg)
+                            }
+                        }
+                        if snapshot.hideIconLabelsEnabled {
+                            guarded("hideIconLabels", "Hide Icon Labels") {
+                                let hidden = hide_icon_labels(proc)
+                                return (.applied, "hide_icon_labels -> \(hidden)")
+                            }
+                        }
+                        if snapshot.homeGridEnabled {
+                            guarded("homeGrid", "Home Screen Grid") {
+                                let ok = patch_homescreen_grid(proc, Int32(snapshot.homeGridColumns), Int32(snapshot.homeGridRows))
+                                return (ok ? .applied : .failed, "\(snapshot.homeGridColumns)×\(snapshot.homeGridRows)")
+                            }
+                        }
+                        if snapshot.dockColumnsEnabled {
+                            guarded("dockColumns", "Dock Columns") {
+                                let rc = set_dock_icon_count(proc, Int32(snapshot.dockColumns))
+                                return (rc == 0 ? .applied : .failed, "columns=\(snapshot.dockColumns) rc=\(rc)")
+                            }
+                        }
+                        if snapshot.upsideDownEnabled {
+                            guarded("upsideDown", "Upside Down Rotation") {
+                                let rc = enable_upside_down(proc)
+                                return (rc == 0 ? .applied : .failed, "rc=\(rc)")
+                            }
+                        }
+                        if snapshot.iconShapesEnabled {
+                            guarded("iconShapes", "Icon Shapes") {
+                                let shape = Int32(max(0, min(2, self.defaults.integer(forKey: "iconShapeSelection"))))
+                                let msg = lara_icon_shapes(proc, true, shape) ?? "No result"
+                                return (msg.contains("mask applied") ? .applied : .failed, msg)
+                            }
+                        }
+                        if snapshot.floatingDockEnabled {
+                            guarded("floatingDock", "iPad Floating Dock") {
+                                let ok = ch_floatingdock_apply()
+                                if ok {
+                                    let recent = self.defaults.object(forKey: "larpFloatingDockRecent") as? Bool ?? true
+                                    let lib = self.defaults.object(forKey: "larpFloatingDockLibrary") as? Bool ?? true
+                                    _ = ch_floatingdock_set_options(recent, lib)
+                                }
+                                return (ok ? .applied : .failed, ok ? "Enabled" : "Failed")
+                            }
+                        }
+                        if snapshot.dragCoefficientEnabled {
+                            guarded("dragCoefficient", "Drag Coefficient") {
+                                let raw = self.defaultsDouble("ch_drag_coefficient", fallback: 1.0)
+                                let clamped = raw.isFinite ? min(2.0, max(0.01, raw)) : 1.0
+                                let ok = ch_drag_coefficient_apply(clamped)
+                                return (ok ? .applied : .failed, String(format: "%.2f", clamped))
+                            }
+                        }
+                        if snapshot.disableAppLibrary {
+                            guarded("disableAppLibrary", "Disable App Library") {
+                                let ok = ch_disable_app_library()
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.disableIconFlyIn {
+                            guarded("disableIconFlyIn", "Disable Icon Fly-In") {
+                                let ok = ch_disable_icon_fly_in()
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.hideNewAppDots {
+                            guarded("hideNewAppDots", "Hide New App Dots") {
+                                let ok = ch_hide_new_app_dots()
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.zeroWakeAnimation {
+                            guarded("zeroWakeAnimation", "Zero Wake Animation") {
+                                let ok = ch_zero_wake_animation()
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.zeroBacklightFade {
+                            guarded("zeroBacklightFade", "Zero Backlight Fade") {
+                                let ok = ch_zero_backlight_fade()
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.doubleTapToLock {
+                            guarded("doubleTapToLock", "Double-Tap to Lock") {
+                                let ok = ch_double_tap_to_lock()
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.appSwitcherGridEnabled {
+                            guarded("appSwitcherGrid", "App Switcher Grid") {
+                                let ok = ch_appswitchergrid_apply()
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.homeLayoutExtrasEnabled {
+                            guarded("homeLayoutExtras", "Home Layout Extras") {
+                                ch_layout_prepare_device_info()
+                                let l = self.defaultsDouble("ch_layout_left", fallback: 0)
+                                let r = self.defaultsDouble("ch_layout_right", fallback: 0)
+                                let t = self.defaultsDouble("ch_layout_top", fallback: 0)
+                                let b = self.defaultsDouble("ch_layout_bottom", fallback: 0)
+                                let dl = self.defaultsDouble("ch_layout_dock_left", fallback: 0)
+                                let dr = self.defaultsDouble("ch_layout_dock_right", fallback: 0)
+                                let hs = self.defaultsDouble("ch_layout_home_scale", fallback: 100) / 100.0
+                                let ds = self.defaultsDouble("ch_layout_dock_scale", fallback: 100) / 100.0
+                                let ok = ch_layout_apply_in_session(l, r, t, b, dl, dr, hs, ds)
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.sbCustomizerExtrasEnabled {
+                            guarded("sbCustomizerExtras", "SBCustomizer Extras") {
+                                let dock = Int32(self.defaultsInt("ch_sbc_dock", fallback: 4))
+                                let cols = Int32(self.defaultsInt("ch_sbc_cols", fallback: 4))
+                                let rows = Int32(self.defaultsInt("ch_sbc_rows", fallback: 6))
+                                let hide = self.defaults.bool(forKey: "ch_sbc_hide_labels")
+                                let arrange = self.defaults.bool(forKey: "ch_sbc_arrange")
+                                let firstPage = Int32(self.defaultsInt("ch_sbc_first_page", fallback: 24))
+                                let otherPage = Int32(self.defaultsInt("ch_sbc_other_page", fallback: 24))
+                                let autoDock = self.defaults.bool(forKey: "ch_sbc_auto_dock")
+                                let bundle = (self.defaults.string(forKey: "ch_sbc_dock_bundle") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                let ok = ch_sbcustomizer_apply(dock, cols, rows, hide, arrange, firstPage, otherPage, autoDock, bundle.isEmpty ? nil : (bundle as NSString).utf8String)
+                                if hide {
+                                    _ = ch_sbcustomizer_swizzle_home_labels_hidden()
+                                    _ = ch_sbcustomizer_hide_home_labels()
+                                }
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.switcherAutoCloseEnabled {
+                            guarded("switcherAutoClose", "Switcher Auto-Close") {
+                                let list = self.defaults.string(forKey: "ch_autoclose_bundles") ?? ""
+                                if list.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    return (.skipped, "No bundle IDs configured")
+                                }
+                                let ok = ch_autoclose_apply(list)
+                                return (ok ? .applied : .failed, ok ? "Observers installed" : "Failed")
+                            }
+                        }
+                        if sblActive {
+                            guarded("snowBoardLite", "SnowBoard Lite Theme") {
+                                let ok = cy_sbl_apply(cyProc)
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if liveWP {
+                            guarded("liveWP", "LiveWP Wallpaper") {
+                                let ok = cy_livewp_apply(cyProc)
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.dynamicStageEnabled {
+                            guarded("dynamicStage", "Dynamic Stage Lite") {
+                                let slots = Int32(max(1, min(4, self.defaultsInt("cy.stage.slots", fallback: 4))))
+                                let ok = cy_stagestrip_apply(cyProc, slots)
+                                if ok { cy_stagestrip_start_loop() }
+                                return (ok ? .applied : .failed, ok ? "Installed" : "Failed")
+                            }
+                        }
+                        if snapshot.lockedPreviewsEnabled {
+                            guarded("lockedPreviews", "Locked App Previews") {
+                                let ok = cy_lockedpreviews_apply(cyProc)
+                                return (ok ? .applied : .failed, ok ? "Applied" : "Failed")
+                            }
+                        }
+                        if snapshot.fastLockXAlwaysOn {
+                            guarded("fastLockX", "FastLockX Always-On") {
+                                let pulse = self.defaults.object(forKey: "cy.flx.pulse") as? Bool ?? true
+                                let unlock = self.defaults.bool(forKey: "cy.flx.unlock")
+                                let blockMusic = self.defaults.object(forKey: "cy.flx.blockMusic") as? Bool ?? true
+                                let blockFlash = self.defaults.object(forKey: "cy.flx.blockFlash") as? Bool ?? true
+                                let blockLPM = self.defaults.bool(forKey: "cy.flx.blockLPM")
+                                let diag = self.defaults.bool(forKey: "cy.flx.diag")
+                                let interval = self.defaultsDouble("cy.flx.interval", fallback: 1.0)
+                                let ok = cy_fastlockx_always_on(cyProc, true, pulse, unlock, blockMusic, blockFlash, blockLPM, diag, interval)
+                                return (ok ? .applied : .failed, ok ? "Enabled" : "Failed")
+                            }
+                        }
+                        if snapshot.silentAutomationsEnabled {
+                            guarded("silentAutomations", "Silent Automations") {
+                                let rc = cy_silentautomations_set(cyProc, true)
+                                return (rc >= 0 ? .applied : .failed, "result=\(rc)")
+                            }
+                        }
+                    } else {
+                        for (enabled, _, name) in rcFlags where enabled {
+                            report(name, .skipped, "Needs RC")
                         }
                     }
-                    if sblActive {
-                        let ok = cy_sbl_apply(cyProc)
-                        report("SnowBoard Lite Theme", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if liveWP {
-                        let ok = cy_livewp_apply(cyProc)
-                        report("LiveWP Wallpaper", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.dynamicStageEnabled {
-                        let slots = Int32(max(1, min(4, self.defaultsInt("cy.stage.slots", fallback: 4))))
-                        let ok = cy_stagestrip_apply(cyProc, slots)
-                        if ok { cy_stagestrip_start_loop() }
-                        report("Dynamic Stage Lite", ok ? .applied : .failed, ok ? "Installed" : "Failed")
-                    }
-                    if snapshot.lockedPreviewsEnabled {
-                        let ok = cy_lockedpreviews_apply(cyProc)
-                        report("Locked App Previews", ok ? .applied : .failed, ok ? "Applied" : "Failed")
-                    }
-                    if snapshot.fastLockXAlwaysOn {
-                        let pulse = self.defaults.object(forKey: "cy.flx.pulse") as? Bool ?? true
-                        let unlock = self.defaults.bool(forKey: "cy.flx.unlock")
-                        let blockMusic = self.defaults.object(forKey: "cy.flx.blockMusic") as? Bool ?? true
-                        let blockFlash = self.defaults.object(forKey: "cy.flx.blockFlash") as? Bool ?? true
-                        let blockLPM = self.defaults.bool(forKey: "cy.flx.blockLPM")
-                        let diag = self.defaults.bool(forKey: "cy.flx.diag")
-                        let interval = self.defaultsDouble("cy.flx.interval", fallback: 1.0)
-                        let ok = cy_fastlockx_always_on(cyProc, true, pulse, unlock, blockMusic, blockFlash, blockLPM, diag, interval)
-                        report("FastLockX Always-On", ok ? .applied : .failed, ok ? "Enabled" : "Failed")
-                    }
-                    if snapshot.silentAutomationsEnabled {
-                        let rc = cy_silentautomations_set(cyProc, true)
-                        report("Silent Automations", rc >= 0 ? .applied : .failed, "result=\(rc)")
-                    }
-                } else {
-                    let rcNames: [(Bool, String)] = [
-                        (snapshot.snowEnabled, "Home Screen Snow"),
-                        (snapshot.animeClockEnabled, "Anime Clock"),
-                        (snapshot.gravityShakeEnabled, "Gravity Shake Toggle"),
-                        (snapshot.statusBarColorsEnabled, "Status Bar Colors"),
-                        (snapshot.islandGlowEnabled, "Dynamic Island Glow"),
-                        (snapshot.statusClockFormatEnabled, "Status Bar Time Format"),
-                        (snapshot.hideIconLabelsEnabled, "Hide Icon Labels"),
-                        (snapshot.homeGridEnabled, "Home Screen Grid"),
-                        (snapshot.dockColumnsEnabled, "Dock Columns"),
-                        (snapshot.upsideDownEnabled, "Upside Down Rotation"),
-                        (snapshot.iconShapesEnabled, "Icon Shapes"),
-                        (snapshot.floatingDockEnabled, "iPad Floating Dock"),
-                        (snapshot.dragCoefficientEnabled, "Drag Coefficient"),
-                        (snapshot.disableAppLibrary, "Disable App Library"),
-                        (snapshot.disableIconFlyIn, "Disable Icon Fly-In"),
-                        (snapshot.hideNewAppDots, "Hide New App Dots"),
-                        (snapshot.zeroWakeAnimation, "Zero Wake Animation"),
-                        (snapshot.zeroBacklightFade, "Zero Backlight Fade"),
-                        (snapshot.doubleTapToLock, "Double-Tap to Lock"),
-                        (snapshot.appSwitcherGridEnabled, "App Switcher Grid"),
-                        (snapshot.homeLayoutExtrasEnabled, "Home Layout Extras"),
-                        (snapshot.sbCustomizerExtrasEnabled, "SBCustomizer Extras"),
-                        (snapshot.switcherAutoCloseEnabled, "Switcher Auto-Close"),
-                        (sblActive, "SnowBoard Lite Theme"),
-                        (liveWP, "LiveWP Wallpaper"),
-                        (snapshot.dynamicStageEnabled, "Dynamic Stage Lite"),
-                        (snapshot.lockedPreviewsEnabled, "Locked App Previews"),
-                        (snapshot.fastLockXAlwaysOn, "FastLockX Always-On"),
-                        (snapshot.silentAutomationsEnabled, "Silent Automations")
-                    ]
-                    for (enabled, name) in rcNames where enabled {
-                        report(name, .skipped, "Initialize RemoteCall first")
+                }
+
+                if pcLevel != "off" {
+                    if mgr.dsready {
+                        guarded("powercuff", "Powercuff") {
+                            let ok = pcLevel.withCString { cy_powercuff_apply($0) }
+                            return (ok ? .applied : .failed, "level=\(pcLevel)")
+                        }
+                    } else {
+                        report("Powercuff", .skipped, "Needs Exploit")
                     }
                 }
             }
 
-            if pcLevel != "off" {
-                if mgr.dsready {
-                    let ok = pcLevel.withCString { cy_powercuff_apply($0) }
-                    report("Powercuff", ok ? .applied : .failed, "level=\(pcLevel)")
-                } else {
-                    report("Powercuff", .skipped, "Kernel access not ready")
-                }
-            }
+            self.clearInFlight()
 
             let summary = TweakBatchSummary(
                 appliedCount: results.filter { $0.status == .applied }.count,
@@ -1016,13 +1375,86 @@ final class TweakProfileStore: ObservableObject {
                 failedCount: results.filter { $0.status == .failed }.count,
                 needsRespring: needsRespring,
                 needsReboot: needsReboot,
+                completedPhase: phase,
+                hasPendingLivePhase: phase == .preRespring && hasLivePhase,
                 results: results
             )
             DispatchQueue.main.async {
                 self.lastResults = results
                 self.isRunning = false
                 self.currentStep = ""
-                mgr.logmsg("[Profile] re-apply done: applied=\(summary.appliedCount) skipped=\(summary.skippedCount) failed=\(summary.failedCount)")
+                mgr.logmsg("[Profile] phase=\(phase.rawValue) applied=\(summary.appliedCount) skipped=\(summary.skippedCount) failed=\(summary.failedCount)")
+                completion(summary)
+            }
+        }
+    }
+
+    // MARK: - Pause Live Tweaks (Keep Profile)
+
+    func pauseLiveTweaks(mgr: laramgr, completion: @escaping (TweakBatchSummary) -> Void) {
+        guard !isRunning else { return }
+        let snapshot = profile
+        let sblWasActive = defaults.bool(forKey: "SnowBoardLiteEnabled")
+        let liveWPWasActive = defaults.bool(forKey: "LiveWPEnabled")
+        let pcWasActive = powercuffLevel != "off"
+        let generation = mgr.lifecycleGeneration
+        let canUseRC = mgr.rcready && !mgr.appInBackground && !mgr.lifecycleTeardownInFlight
+            && !mgr.backgroundSuspendInFlight && mgr.sbProc != nil && !(mgr.sbProc?.isBroken ?? true)
+
+        CyanideHomeRuntime.bootstrap()
+        cySyncVarRW(mgr)
+
+        isRunning = true
+        lastRunWasReset = false
+        lastRunWasPause = true
+        completedSteps = 0
+        totalSteps = 2
+        currentStep = L("Pausing live tweaks…")
+        lastResults = []
+
+        batchQueue.async { [weak self] in
+            guard let self else { return }
+            var results: [TweakBatchResult] = []
+            var needsRespring = false
+
+            if canUseRC, let proc = mgr.sbProc, mgr.lifecycleGeneration == generation, ch_remote_begin_operation() {
+                defer { ch_remote_end_operation() }
+                ch_remote_set_session(proc)
+                let cyProc = Unmanaged.passUnretained(proc).toOpaque()
+                self.revertLiveTweaksLocked(snapshot: snapshot, proc: proc, cyProc: cyProc, sblWasActive: sblWasActive, liveWPWasActive: liveWPWasActive)
+                if snapshot.hideIconLabelsEnabled || snapshot.homeGridEnabled || snapshot.dockColumnsEnabled || snapshot.upsideDownEnabled {
+                    needsRespring = true
+                }
+                results.append(TweakBatchResult(name: "Live SpringBoard Tweaks", status: .restored, detail: "Paused (profile kept)"))
+            } else {
+                results.append(TweakBatchResult(name: "Live SpringBoard Tweaks", status: .skipped, detail: "Needs RC"))
+            }
+
+            if pcWasActive {
+                if mgr.dsready {
+                    let ok = "off".withCString { cy_powercuff_apply($0) }
+                    results.append(TweakBatchResult(name: "Powercuff", status: ok ? .restored : .failed, detail: ok ? "Paused (set to off)" : "Failed"))
+                } else {
+                    results.append(TweakBatchResult(name: "Powercuff", status: .skipped, detail: "Needs Exploit"))
+                }
+            }
+
+            let summary = TweakBatchSummary(
+                appliedCount: 0,
+                restoredCount: results.filter { $0.status == .restored }.count,
+                skippedCount: results.filter { $0.status == .skipped }.count,
+                failedCount: results.filter { $0.status == .failed }.count,
+                needsRespring: needsRespring,
+                needsReboot: false,
+                completedPhase: .live,
+                hasPendingLivePhase: false,
+                results: results
+            )
+            DispatchQueue.main.async {
+                self.completedSteps = self.totalSteps
+                self.lastResults = results
+                self.isRunning = false
+                self.currentStep = ""
                 completion(summary)
             }
         }
@@ -1048,8 +1480,9 @@ final class TweakProfileStore: ObservableObject {
 
         isRunning = true
         lastRunWasReset = true
+        lastRunWasPause = false
         completedSteps = 0
-        totalSteps = 12
+        totalSteps = 13
         currentStep = L("Restoring defaults…")
         lastResults = []
 
@@ -1069,47 +1502,13 @@ final class TweakProfileStore: ObservableObject {
                 }
             }
 
-            // 1. RemoteCall / SpringBoard reverts
+            // 1. Live SpringBoard / RemoteCall reverts
             if canUseRC, let proc = mgr.sbProc, mgr.lifecycleGeneration == generation, ch_remote_begin_operation() {
                 defer { ch_remote_end_operation() }
                 ch_remote_set_session(proc)
                 let cyProc = Unmanaged.passUnretained(proc).toOpaque()
-
-                if snapshot.snowEnabled { _ = lara_home_snow(proc, false, 20, 4, 55, true) }
-                if snapshot.animeClockEnabled { _ = lara_flexclock(proc, false, true, 92, 0, nil, false) }
-                if snapshot.gravityShakeEnabled { _ = lara_gravity(proc, false, 1.0, 0.35) }
-                if snapshot.statusBarColorsEnabled { _ = status_bar_apply_colors(proc, false, "{}") }
-                if snapshot.islandGlowEnabled { _ = dynamic_island_apply_native(proc, false, 0, 0, 0, 18, 0.8, false) }
-                if snapshot.statusClockFormatEnabled { _ = lara_status_clock(proc, false, "HH:mm") }
-                if snapshot.iconShapesEnabled { _ = lara_icon_shapes(proc, false, 0) }
-
-                if snapshot.floatingDockEnabled { _ = ch_floatingdock_stop() }
-                if snapshot.dragCoefficientEnabled { _ = ch_drag_coefficient_apply(1.0) }
-                if snapshot.disableAppLibrary || ch_tweak_undo_pending_i(0) { _ = ch_tweak_undo_i(0) }
-                if snapshot.disableIconFlyIn || ch_tweak_undo_pending_i(1) { _ = ch_tweak_undo_i(1) }
-                if snapshot.hideNewAppDots || ch_tweak_undo_pending_i(2) { _ = ch_tweak_undo_i(2) }
-                if snapshot.zeroWakeAnimation || ch_tweak_undo_pending_i(3) { _ = ch_tweak_undo_i(3) }
-                if snapshot.zeroBacklightFade || ch_tweak_undo_pending_i(4) { _ = ch_tweak_undo_i(4) }
-                if snapshot.doubleTapToLock || ch_tweak_undo_pending_i(5) { _ = ch_tweak_undo_i(5) }
-                if snapshot.appSwitcherGridEnabled { _ = ch_appswitchergrid_stop() }
-                if snapshot.homeLayoutExtrasEnabled { _ = ch_layout_restore_in_session() }
-                if snapshot.sbCustomizerExtrasEnabled { _ = ch_sbcustomizer_restore_home_labels() }
-                if snapshot.switcherAutoCloseEnabled { _ = ch_autoclose_stop() }
-
-                if sblWasActive { _ = cy_sbl_stop(cyProc) }
-                if liveWPWasActive { _ = cy_livewp_stop(cyProc) }
-                if snapshot.dynamicStageEnabled {
-                    _ = cy_stagestrip_stop(cyProc)
-                    cy_stagestrip_forget()
-                }
-                if snapshot.lockedPreviewsEnabled {
-                    _ = cy_lockedpreviews_stop(cyProc)
-                    cy_lockedpreviews_forget()
-                }
-                if snapshot.fastLockXAlwaysOn { _ = cy_fastlockx_disable_always_on(cyProc) }
-                if snapshot.silentAutomationsEnabled { _ = cy_silentautomations_set(cyProc, false) }
+                self.revertLiveTweaksLocked(snapshot: snapshot, proc: proc, cyProc: cyProc, sblWasActive: sblWasActive, liveWPWasActive: liveWPWasActive)
                 if snapshot.lockScreenDurationEnabled { _ = ch_clear_lockscreen_duration() }
-
                 if snapshot.hideIconLabelsEnabled || snapshot.homeGridEnabled || snapshot.dockColumnsEnabled || snapshot.upsideDownEnabled {
                     needsRespring = true
                 }
@@ -1121,48 +1520,26 @@ final class TweakProfileStore: ObservableObject {
                     let ok = "off".withCString { cy_powercuff_apply($0) }
                     report("Powercuff", ok ? .restored : .failed, ok ? "Reset to off" : "Failed")
                 } else {
-                    report("Powercuff", .skipped, "Kernel access not ready")
+                    report("Powercuff", .skipped, "Needs Exploit")
                 }
             }
 
             // 2. VFS / SSV restores
             if self.fm.fileExists(atPath: self.homeBarBackupURL.path) {
-                if mgr.vfsready || mgr.sbxready,
-                   let data = try? Data(contentsOf: self.homeBarBackupURL) {
-                    let res = mgr.lara_overwritefile(target: Self.homeBarAssetsPath, data: data)
-                    if res.ok { needsRespring = true }
-                    report("Hide Home Bar", res.ok ? .restored : .failed, res.ok ? "Assets.car restored" : res.message)
-                } else {
-                    report("Hide Home Bar", .skipped, "VFS/SBX not ready")
-                }
+                let r = self.restoreBackupSync(.homeBar, mgr: mgr)
+                if r.needsRespring { needsRespring = true }
+                report("Hide Home Bar", r.ok ? .restored : .skipped, r.message)
             }
-
             if self.hasFontBackups {
-                if mgr.vfsready || mgr.sbxready {
-                    var restored = 0
-                    for target in Self.knownFontTargets {
-                        let backup = FontOverwriteSafety.backupURL(for: target)
-                        guard self.fm.fileExists(atPath: backup.path) else { continue }
-                        let res = FontOverwriteSafety.restore(mgr: mgr, target: target)
-                        if res.ok { restored += 1 }
-                    }
-                    if restored > 0 { needsRespring = true }
-                    report("Fonts", restored > 0 ? .restored : .skipped, "\(restored) font(s) restored")
-                } else {
-                    report("Fonts", .skipped, "VFS/SBX not ready")
-                }
+                let r = self.restoreBackupSync(.fonts, mgr: mgr)
+                if r.needsRespring { needsRespring = true }
+                report("Fonts", r.ok ? .restored : .skipped, r.message)
             }
-
             if self.hasSystemColorBackup {
-                if mgr.vfsready || mgr.sbxready {
-                    let res = mgr.lara_overwritefile(target: Self.systemColorPath, source: Self.systemColorBackupURL.path)
-                    if res.ok { needsRespring = true }
-                    report("SystemColors", res.ok ? .restored : .failed, res.ok ? "Original restored" : res.message)
-                } else {
-                    report("SystemColors", .skipped, "VFS/SBX not ready")
-                }
+                let r = self.restoreBackupSync(.systemColors, mgr: mgr)
+                if r.needsRespring { needsRespring = true }
+                report("SystemColors", r.ok ? .restored : .skipped, r.message)
             }
-
             if dzHadActive {
                 needsReboot = true
                 report("dirtyZero", .restored, "Selection cleared; reboot restores zeroed files")
@@ -1170,150 +1547,97 @@ final class TweakProfileStore: ObservableObject {
 
             // 3. Persistent /var restores
             if self.fm.fileExists(atPath: self.globalPrefsBackupURL.path) && !snapshot.liquidGlassKeys.isEmpty {
-                if mgr.sbxready || mgr.vfsready {
-                    let res = self.restoreLiquidGlass(mgr: mgr)
-                    if res.ok { needsRespring = true }
-                    report("Liquid Glass", res.ok ? .restored : .failed, res.message)
-                } else {
-                    report("Liquid Glass", .skipped, "VFS/SBX not ready")
-                }
+                let r = self.restoreBackupSync(.globalPrefs, mgr: mgr)
+                if r.needsRespring { needsRespring = true }
+                report("Liquid Glass", r.ok ? .restored : .skipped, r.message)
             }
-
             if PreferenceStore.shared.hasBackup(domains: Set(PrefDomain.allCases)) {
-                if mgr.sbxready || mgr.vfsready {
-                    let res = PreferenceStore.shared.restore(domains: Set(PrefDomain.allCases), mgr: mgr)
-                    if res.ok { needsRespring = true }
-                    report("System/Camera/Animation Prefs", res.ok ? .restored : .failed, res.message)
-                } else {
-                    report("System/Camera/Animation Prefs", .skipped, "VFS/SBX not ready")
-                }
+                let r = self.restoreBackupSync(.preferenceStore, mgr: mgr)
+                if r.needsRespring { needsRespring = true }
+                report("System/Camera/Animation Prefs", r.ok ? .restored : .skipped, r.message)
             }
-
             if PreferenceStore.shared.hasAnyFeatureFlagBackup {
-                if mgr.sbxready || mgr.vfsready {
-                    let res = PreferenceStore.shared.restoreFeatureFlags(mgr: mgr)
-                    if res.ok { needsReboot = true }
-                    report("Feature Flags", res.ok ? .restored : .failed, res.message)
-                } else {
-                    report("Feature Flags", .skipped, "VFS/SBX not ready")
-                }
+                let r = self.restoreBackupSync(.featureFlags, mgr: mgr)
+                if r.needsReboot { needsReboot = true }
+                report("Feature Flags", r.ok ? .restored : .skipped, r.message)
             }
-
             if self.fm.fileExists(atPath: self.gestaltBackupURL.path) || self.fm.fileExists(atPath: self.mgExtrasOriginalURL.path) {
+                let r = self.restoreBackupSync(.mobileGestalt, mgr: mgr)
+                if r.needsRespring { needsRespring = true }
                 if mgr.sbxready {
-                    let source = self.fm.fileExists(atPath: self.gestaltBackupURL.path) ? self.gestaltBackupURL : self.mgExtrasOriginalURL
-                    do {
-                        let dict = try loadMutablePlistDictionary(from: source)
-                        let data = try verifyPlist(dict, targetPath: mgCurrentPath)
-                        let res = mgr.lara_overwritefile(target: mgCurrentPath, data: data, fallback_vfs: false)
-                        if res.ok { needsRespring = true }
-                        report("MobileGestalt", res.ok ? .restored : .failed, res.ok ? "Backup restored" : res.message)
-                    } catch {
-                        report("MobileGestalt", .failed, error.localizedDescription)
-                    }
                     for (key, path) in Self.nuggetPlistKeys {
                         _ = mgr.setplistvalue(path: path, key: (key, nil), force: true)
                     }
-                } else {
-                    report("MobileGestalt", .skipped, "SBX not ready")
                 }
+                report("MobileGestalt", r.ok ? .restored : .skipped, r.message)
             }
-
             if snapshot.showHiddenIconsEnabled {
                 if mgr.sbxready || mgr.vfsready {
                     let res = mgr.setplistvalue(path: fileloc.globalprefs.rawValue, key: ("SBIconVisibility", nil), force: true)
                     report("Show Hidden Icons", res.ok ? .restored : .failed, res.ok ? "Preference removed" : res.message)
                 } else {
-                    report("Show Hidden Icons", .skipped, "VFS/SBX not ready")
+                    report("Show Hidden Icons", .skipped, "Needs VFS or SBX")
                 }
             }
-
             if snapshot.lockScreenDurationEnabled && !canUseRC {
                 if mgr.sbxready || mgr.vfsready {
                     let res = mgr.setplistvalue(path: Self.lockDurationPrefsPath, key: ("SBMinimumLockscreenIdleTime", nil), force: true)
-                    if res.ok {
-                        lara_flush_cfprefsd()
-                        needsRespring = true
-                    }
+                    if res.ok { lara_flush_cfprefsd(); needsRespring = true }
                     report("Lock Screen Duration", res.ok ? .restored : .failed, res.ok ? "Preference removed" : res.message)
                 } else {
-                    report("Lock Screen Duration", .skipped, "VFS/SBX not ready")
+                    report("Lock Screen Duration", .skipped, "Needs VFS or SBX")
                 }
             }
-
             if otaWasDisabled {
                 if mgr.vfsready {
                     let ok = ota_set_disabled(false)
                     if ok { needsReboot = true }
                     report("OTA Updates", ok ? .restored : .failed, ok ? "Enabled; reboot required" : "Failed")
                 } else {
-                    report("OTA Updates", .skipped, "VFS not ready")
+                    report("OTA Updates", .skipped, "Needs VFS")
                 }
             }
-
             if stWasDisabled {
                 if mgr.vfsready {
                     let ok = screentime_enable()
                     if ok { needsReboot = true }
                     report("Screen Time", ok ? .restored : .failed, ok ? "Enabled; reboot required" : "Failed")
                 } else {
-                    report("Screen Time", .skipped, "VFS not ready")
+                    report("Screen Time", .skipped, "Needs VFS")
                 }
             }
-
             if self.hasPasscodeBackups {
-                if mgr.sbxready {
-                    let basePath = self.resolveTelephonyBasePath()
-                    if let basePath {
-                        do {
-                            try PasscodeThemeManager.shared.restoreAll(basePath: basePath) { mgr.logmsg($0) }
-                            report("Passcode Theme", .restored, "Original digits restored")
-                        } catch {
-                            report("Passcode Theme", .failed, error.localizedDescription)
-                        }
-                    } else {
-                        report("Passcode Theme", .skipped, "TelephonyUI cache not found")
-                    }
-                } else {
-                    report("Passcode Theme", .skipped, "SBX not ready")
-                }
+                let r = self.restoreBackupSync(.passcode, mgr: mgr)
+                report("Passcode Theme", r.ok ? .restored : .skipped, r.message)
             }
-
+            if self.hasPasscodeStyleBackups {
+                let r = self.restoreBackupSync(.passcodeStyle, mgr: mgr)
+                report("Passcode Style", r.ok ? .restored : .skipped, r.message)
+            }
             if self.hasCallRecordingBackups {
-                if mgr.sbxready {
-                    let count = self.restoreCallRecordingSounds(mgr: mgr)
-                    report("Call Recording Sound", count > 0 ? .restored : .failed, "\(count) sound(s) restored")
-                } else {
-                    report("Call Recording Sound", .skipped, "SBX not ready")
-                }
+                let r = self.restoreBackupSync(.callRecording, mgr: mgr)
+                report("Call Recording Sound", r.ok ? .restored : .skipped, r.message)
             }
-
             if self.fm.fileExists(atPath: self.supervisionBackupURL.path) {
-                if mgr.sbxready {
-                    if let data = try? Data(contentsOf: self.supervisionBackupURL) {
-                        let res = mgr.lara_overwritefile(target: Self.supervisionPlistPath, data: data)
-                        if res.ok { self.defaults.removeObject(forKey: "cy.supervision.originals") }
-                        report("Supervision", res.ok ? .restored : .failed, res.ok ? "Backup restored" : res.message)
-                    }
-                } else {
-                    report("Supervision", .skipped, "SBX not ready")
-                }
+                let r = self.restoreBackupSync(.supervision, mgr: mgr)
+                report("Supervision", r.ok ? .restored : .skipped, r.message)
             }
-
             if snapshot.watchPairingOverrideEnabled {
                 if mgr.sbxready {
                     let ok = self.clearWatchPairingOverride(mgr: mgr)
                     report("Watch Pairing Override", ok ? .restored : .failed, ok ? "Keys cleared" : "Failed")
                 } else {
-                    report("Watch Pairing Override", .skipped, "SBX not ready")
+                    report("Watch Pairing Override", .skipped, "Needs SBX")
                 }
             }
 
-            // 4. Clear saved tweak states & tweak UserDefaults parameters (leave app settings untouched!)
+            // 4. Clear saved tweak states & tweak UserDefaults (leave app settings untouched)
+            self.clearInFlight()
             DispatchQueue.main.async {
                 let fresh = TweakProfile()
                 self.profile = fresh
                 self.saveLocked(fresh)
+                self.setPhase1AppliedThisBoot(false)
                 self.resetTweakUserDefaults()
 
                 let summary = TweakBatchSummary(
@@ -1323,6 +1647,8 @@ final class TweakProfileStore: ObservableObject {
                     failedCount: results.filter { $0.status == .failed }.count,
                     needsRespring: needsRespring,
                     needsReboot: needsReboot,
+                    completedPhase: nil,
+                    hasPendingLivePhase: false,
                     results: results
                 )
                 self.lastResults = results
@@ -1334,7 +1660,344 @@ final class TweakProfileStore: ObservableObject {
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - Backup Manager
+
+    func inspectBackups(mgr: laramgr) -> [BackupEntry] {
+        let sysReady = mgr.sbxready || mgr.vfsready
+        return [
+            fileBackupEntry(.mobileGestalt, urls: [gestaltBackupURL, mgExtrasOriginalURL], canRestore: mgr.sbxready),
+            fileBackupEntry(.globalPrefs, urls: [globalPrefsBackupURL], canRestore: sysReady),
+            dirBackupEntry(.preferenceStore, url: prefStoreBackupDir, suffix: ".plist", canRestore: sysReady),
+            dirBackupEntry(.featureFlags, url: featureFlagBackupDir, suffix: ".plist", canRestore: sysReady),
+            fileBackupEntry(.homeBar, urls: [homeBarBackupURL], canRestore: sysReady),
+            dirBackupEntry(.fonts, url: fontsBackupDir, suffix: nil, canRestore: sysReady),
+            fileBackupEntry(.systemColors, urls: [Self.systemColorBackupURL], canRestore: sysReady),
+            dirBackupEntry(.passcode, url: passcodeBackupDir, suffix: nil, canRestore: mgr.sbxready),
+            dirBackupEntry(.passcodeStyle, url: passcodeStyleBackupDir, suffix: ".orig", canRestore: mgr.sbxready),
+            dirBackupEntry(.callRecording, url: callRecordingBackupDir, suffix: ".orig", canRestore: mgr.sbxready),
+            fileBackupEntry(.supervision, urls: [supervisionBackupURL], canRestore: mgr.sbxready)
+        ]
+    }
+
+    var savedBackupCount: Int {
+        inspectBackups(mgr: laramgr.shared).filter { $0.exists }.count
+    }
+
+    func snapshotMissingBackups(mgr: laramgr, completion: @escaping (Int, String) -> Void) {
+        batchQueue.async { [weak self] in
+            guard let self else { return }
+            var created = 0
+            var notes: [String] = []
+
+            if mgr.sbxready, !self.fm.fileExists(atPath: self.gestaltBackupURL.path),
+               let data = try? Data(contentsOf: URL(fileURLWithPath: mgCurrentPath)), !data.isEmpty {
+                if (try? data.write(to: self.gestaltBackupURL, options: .atomic)) != nil {
+                    created += 1; notes.append("MobileGestalt")
+                }
+            }
+
+            if (mgr.sbxready || mgr.vfsready), !self.fm.fileExists(atPath: self.globalPrefsBackupURL.path) {
+                let path = PrefDomain.globalPreferences.path
+                let data = (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? (mgr.vfsready ? mgr.vfsread(path: path, maxSize: 8 * 1024 * 1024) : nil)
+                if let data, !data.isEmpty, (try? data.write(to: self.globalPrefsBackupURL, options: .atomic)) != nil {
+                    chmod(self.globalPrefsBackupURL.path, 0o644)
+                    created += 1; notes.append("GlobalPreferences")
+                }
+            }
+
+            if mgr.vfsready, !self.fm.fileExists(atPath: self.homeBarBackupURL.path),
+               let data = mgr.vfsread(path: Self.homeBarAssetsPath, maxSize: 32 * 1024 * 1024), !data.isEmpty {
+                if (try? data.write(to: self.homeBarBackupURL, options: .atomic)) != nil {
+                    created += 1; notes.append("Home Bar")
+                }
+            }
+
+            if (mgr.vfsready || mgr.sbxready), !self.fm.fileExists(atPath: Self.systemColorBackupURL.path) {
+                let data = (try? Data(contentsOf: URL(fileURLWithPath: Self.systemColorPath))) ?? (mgr.vfsready ? mgr.vfsread(path: Self.systemColorPath, maxSize: 32 * 1024 * 1024) : nil)
+                if let data, !data.isEmpty {
+                    try? self.fm.createDirectory(at: Self.systemColorBackupURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if (try? data.write(to: Self.systemColorBackupURL, options: .atomic)) != nil {
+                        created += 1; notes.append("SystemColors")
+                    }
+                }
+            }
+
+            if mgr.sbxready, !self.fm.fileExists(atPath: self.supervisionBackupURL.path),
+               self.fm.fileExists(atPath: Self.supervisionPlistPath),
+               let data = try? Data(contentsOf: URL(fileURLWithPath: Self.supervisionPlistPath)), !data.isEmpty {
+                if (try? data.write(to: self.supervisionBackupURL, options: .atomic)) != nil {
+                    created += 1; notes.append("Supervision")
+                }
+            }
+
+            if mgr.vfsready || mgr.sbxready {
+                try? self.fm.createDirectory(at: self.fontsBackupDir, withIntermediateDirectories: true)
+                var fontsAdded = 0
+                for target in [laramgr.fontpath, laramgr.italicfontpath, laramgr.monofontpath] {
+                    let backup = FontOverwriteSafety.backupURL(for: target)
+                    guard !self.fm.fileExists(atPath: backup.path) else { continue }
+                    if let data = FontOverwriteSafety.readFile(mgr, target), !data.isEmpty,
+                       (try? data.write(to: backup, options: .atomic)) != nil {
+                        fontsAdded += 1
+                    }
+                }
+                if fontsAdded > 0 {
+                    created += fontsAdded; notes.append("Fonts (\(fontsAdded))")
+                }
+            }
+
+            let message = created > 0
+                ? LF("Created %d new clean backup(s): %@", created, notes.joined(separator: ", "))
+                : L("All available clean backups already exist.")
+            DispatchQueue.main.async {
+                self.objectWillChange.send()
+                completion(created, message)
+            }
+        }
+    }
+
+    func restoreBackup(_ kind: BackupKind, mgr: laramgr, completion: @escaping (Bool, String, Bool, Bool) -> Void) {
+        batchQueue.async { [weak self] in
+            guard let self else { return }
+            let r = self.restoreBackupSync(kind, mgr: mgr)
+            DispatchQueue.main.async {
+                self.objectWillChange.send()
+                completion(r.ok, r.message, r.needsRespring, r.needsReboot)
+            }
+        }
+    }
+
+    private func restoreBackupSync(_ kind: BackupKind, mgr: laramgr) -> (ok: Bool, message: String, needsRespring: Bool, needsReboot: Bool) {
+        switch kind {
+        case .mobileGestalt:
+            guard mgr.sbxready else { return (false, "Needs SBX", false, false) }
+            let source = fm.fileExists(atPath: gestaltBackupURL.path) ? gestaltBackupURL : mgExtrasOriginalURL
+            guard fm.fileExists(atPath: source.path) else { return (false, "No backup found", false, false) }
+            do {
+                let dict = try loadMutablePlistDictionary(from: source)
+                let data = try verifyPlist(dict, targetPath: mgCurrentPath)
+                let res = mgr.lara_overwritefile(target: mgCurrentPath, data: data, fallback_vfs: false)
+                return (res.ok, res.ok ? "MobileGestalt restored" : res.message, res.ok, false)
+            } catch {
+                return (false, error.localizedDescription, false, false)
+            }
+        case .globalPrefs:
+            guard mgr.sbxready || mgr.vfsready else { return (false, "Needs VFS or SBX", false, false) }
+            guard fm.fileExists(atPath: globalPrefsBackupURL.path) else { return (false, "No backup found", false, false) }
+            let res = restoreLiquidGlass(mgr: mgr)
+            if res.ok { update { $0.liquidGlassKeys = [:] } }
+            return (res.ok, res.message, res.ok, false)
+        case .preferenceStore:
+            guard mgr.sbxready || mgr.vfsready else { return (false, "Needs VFS or SBX", false, false) }
+            let res = PreferenceStore.shared.restore(domains: Set(PrefDomain.allCases), mgr: mgr)
+            return (res.ok, res.message, res.ok, false)
+        case .featureFlags:
+            guard mgr.sbxready || mgr.vfsready else { return (false, "Needs VFS or SBX", false, false) }
+            let res = PreferenceStore.shared.restoreFeatureFlags(mgr: mgr)
+            return (res.ok, res.message, false, res.ok)
+        case .homeBar:
+            guard mgr.sbxready || mgr.vfsready else { return (false, "Needs VFS or SBX", false, false) }
+            guard let data = try? Data(contentsOf: homeBarBackupURL) else { return (false, "No backup found", false, false) }
+            let res = mgr.lara_overwritefile(target: Self.homeBarAssetsPath, data: data)
+            if res.ok { update { $0.hideHomeBarEnabled = false } }
+            return (res.ok, res.ok ? "Assets.car restored" : res.message, res.ok, false)
+        case .fonts:
+            guard mgr.sbxready || mgr.vfsready else { return (false, "Needs VFS or SBX", false, false) }
+            var restored = 0
+            for target in Self.knownFontTargets {
+                let backup = FontOverwriteSafety.backupURL(for: target)
+                guard fm.fileExists(atPath: backup.path) else { continue }
+                if FontOverwriteSafety.restore(mgr: mgr, target: target).ok { restored += 1 }
+            }
+            if restored > 0 { update { $0.appliedFonts = [:] } }
+            return (restored > 0, "\(restored) font(s) restored", restored > 0, false)
+        case .systemColors:
+            guard mgr.sbxready || mgr.vfsready else { return (false, "Needs VFS or SBX", false, false) }
+            guard hasSystemColorBackup else { return (false, "No backup found", false, false) }
+            let res = mgr.lara_overwritefile(target: Self.systemColorPath, source: Self.systemColorBackupURL.path)
+            if res.ok { update { $0.systemColorOverrides = [:] } }
+            return (res.ok, res.ok ? "Original SystemColors restored" : res.message, res.ok, false)
+        case .passcode:
+            guard mgr.sbxready else { return (false, "Needs SBX", false, false) }
+            guard let basePath = resolveTelephonyBasePath() else { return (false, "TelephonyUI cache not found", false, false) }
+            do {
+                try PasscodeThemeManager.shared.restoreAll(basePath: basePath) { mgr.logmsg($0) }
+                return (true, "Original digits restored", false, false)
+            } catch {
+                return (false, error.localizedDescription, false, false)
+            }
+        case .passcodeStyle:
+            guard mgr.sbxready else { return (false, "Needs SBX", false, false) }
+            let mapURL = passcodeStyleBackupDir.appendingPathComponent("map.plist")
+            guard let data = try? Data(contentsOf: mapURL),
+                  let map = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: String] else {
+                return (false, "No Passcode Style map found", false, false)
+            }
+            var count = 0
+            for (file, target) in map {
+                let backup = passcodeStyleBackupDir.appendingPathComponent(file)
+                guard let img = try? Data(contentsOf: backup) else { continue }
+                if mgr.lara_overwritefile(target: target, data: img).ok { count += 1 }
+            }
+            return (count > 0, "\(count) digit file(s) restored", false, false)
+        case .callRecording:
+            guard mgr.sbxready else { return (false, "Needs SBX", false, false) }
+            let count = restoreCallRecordingSounds(mgr: mgr)
+            if count > 0 { update { $0.callRecordingSilenced = false } }
+            return (count > 0, "\(count) sound(s) restored", count > 0, false)
+        case .supervision:
+            guard mgr.sbxready else { return (false, "Needs SBX", false, false) }
+            guard let data = try? Data(contentsOf: supervisionBackupURL) else { return (false, "No backup found", false, false) }
+            let res = mgr.lara_overwritefile(target: Self.supervisionPlistPath, data: data)
+            if res.ok { defaults.removeObject(forKey: "cy.supervision.originals") }
+            return (res.ok, res.ok ? "Supervision plist restored" : res.message, false, false)
+        }
+    }
+
+    // MARK: - Profile Export / Import
+
+    func exportProfileFile() -> URL? {
+        var strParams: [String: String] = [:]
+        for k in Self.exportStringKeys { if let v = defaults.string(forKey: k) { strParams[k] = v } }
+        var dblParams: [String: Double] = [:]
+        for k in Self.exportDoubleKeys { if defaults.object(forKey: k) != nil { dblParams[k] = defaults.double(forKey: k) } }
+        var intParams: [String: Int] = [:]
+        for k in Self.exportIntKeys { if defaults.object(forKey: k) != nil { intParams[k] = defaults.integer(forKey: k) } }
+        var boolParams: [String: Bool] = [:]
+        for k in Self.exportBoolKeys { if defaults.object(forKey: k) != nil { boolParams[k] = defaults.bool(forKey: k) } }
+
+        let bundle = TweakProfileBundle(
+            version: 1,
+            exportedAt: Date(),
+            profile: profile,
+            stringParams: strParams,
+            doubleParams: dblParams,
+            intParams: intParams,
+            boolParams: boolParams,
+            dirtyZeroEnabledNames: enabledDirtyZeroTweaks().map { $0.name }
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(bundle) else { return nil }
+        let outURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("LarpProfile-v2.0.5.json")
+        guard (try? data.write(to: outURL, options: .atomic)) != nil else { return nil }
+        return outURL
+    }
+
+    func importProfile(from url: URL) -> Result<Int, Error> {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let bundle = try decoder.decode(TweakProfileBundle.self, from: data)
+
+            for (k, v) in bundle.stringParams { defaults.set(v, forKey: k) }
+            for (k, v) in bundle.doubleParams { defaults.set(v, forKey: k) }
+            for (k, v) in bundle.intParams { defaults.set(v, forKey: k) }
+            for (k, v) in bundle.boolParams { defaults.set(v, forKey: k) }
+
+            let enabledSet = Set(bundle.dirtyZeroEnabledNames)
+            if let raw = defaults.string(forKey: "tweakArrayV2"),
+               var sections = [ZeroSection](rawValue: raw) {
+                for si in sections.indices {
+                    for ti in sections[si].tweaks.indices {
+                        sections[si].tweaks[ti].isOn = enabledSet.contains(sections[si].tweaks[ti].name)
+                    }
+                }
+                defaults.set(sections.rawValue, forKey: "tweakArrayV2")
+            }
+
+            profile = bundle.profile
+            saveLocked(bundle.profile)
+            setPhase1AppliedThisBoot(false)
+            clearInFlight()
+            return .success(activeCount)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    // MARK: - Private Helpers
+
+    private func revertLiveTweaksLocked(snapshot: TweakProfile, proc: RemoteCall, cyProc: UnsafeMutableRawPointer, sblWasActive: Bool, liveWPWasActive: Bool) {
+        if snapshot.snowEnabled { _ = lara_home_snow(proc, false, 20, 4, 55, true) }
+        if snapshot.animeClockEnabled { _ = lara_flexclock(proc, false, true, 92, 0, nil, false) }
+        if snapshot.gravityShakeEnabled { _ = lara_gravity(proc, false, 1.0, 0.35) }
+        if snapshot.statusBarColorsEnabled { _ = status_bar_apply_colors(proc, false, "{}") }
+        if snapshot.islandGlowEnabled { _ = dynamic_island_apply_native(proc, false, 0, 0, 0, 18, 0.8, false) }
+        if snapshot.statusClockFormatEnabled { _ = lara_status_clock(proc, false, "HH:mm") }
+        if snapshot.iconShapesEnabled { _ = lara_icon_shapes(proc, false, 0) }
+
+        if snapshot.floatingDockEnabled { _ = ch_floatingdock_stop() }
+        if snapshot.dragCoefficientEnabled { _ = ch_drag_coefficient_apply(1.0) }
+        if snapshot.disableAppLibrary || ch_tweak_undo_pending_i(0) { _ = ch_tweak_undo_i(0) }
+        if snapshot.disableIconFlyIn || ch_tweak_undo_pending_i(1) { _ = ch_tweak_undo_i(1) }
+        if snapshot.hideNewAppDots || ch_tweak_undo_pending_i(2) { _ = ch_tweak_undo_i(2) }
+        if snapshot.zeroWakeAnimation || ch_tweak_undo_pending_i(3) { _ = ch_tweak_undo_i(3) }
+        if snapshot.zeroBacklightFade || ch_tweak_undo_pending_i(4) { _ = ch_tweak_undo_i(4) }
+        if snapshot.doubleTapToLock || ch_tweak_undo_pending_i(5) { _ = ch_tweak_undo_i(5) }
+        if snapshot.appSwitcherGridEnabled { _ = ch_appswitchergrid_stop() }
+        if snapshot.homeLayoutExtrasEnabled { _ = ch_layout_restore_in_session() }
+        if snapshot.sbCustomizerExtrasEnabled { _ = ch_sbcustomizer_restore_home_labels() }
+        if snapshot.switcherAutoCloseEnabled { _ = ch_autoclose_stop() }
+
+        if sblWasActive { _ = cy_sbl_stop(cyProc) }
+        if liveWPWasActive { _ = cy_livewp_stop(cyProc) }
+        if snapshot.dynamicStageEnabled {
+            _ = cy_stagestrip_stop(cyProc)
+            cy_stagestrip_forget()
+        }
+        if snapshot.lockedPreviewsEnabled {
+            _ = cy_lockedpreviews_stop(cyProc)
+            cy_lockedpreviews_forget()
+        }
+        if snapshot.fastLockXAlwaysOn { _ = cy_fastlockx_disable_always_on(cyProc) }
+        if snapshot.silentAutomationsEnabled { _ = cy_silentautomations_set(cyProc, false) }
+    }
+
+    private func fileBackupEntry(_ kind: BackupKind, urls: [URL], canRestore: Bool) -> BackupEntry {
+        var count = 0
+        var size: Int64 = 0
+        var latest: Date?
+        for url in urls {
+            guard fm.fileExists(atPath: url.path),
+                  let attrs = try? fm.attributesOfItem(atPath: url.path) else { continue }
+            count += 1
+            size += (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            if let date = attrs[.modificationDate] as? Date, latest == nil || date > latest! {
+                latest = date
+            }
+        }
+        return BackupEntry(id: kind, title: kind.title, exists: count > 0, fileCount: count,
+                           byteSize: size, modifiedAt: latest, canRestoreNow: canRestore && count > 0,
+                           requiredCapability: kind.requiredCapability)
+    }
+
+    private func dirBackupEntry(_ kind: BackupKind, url: URL, suffix: String?, canRestore: Bool) -> BackupEntry {
+        let names = (try? fm.contentsOfDirectory(atPath: url.path)) ?? []
+        var count = 0
+        var size: Int64 = 0
+        var latest: Date?
+        for name in names {
+            if let suffix, !name.hasSuffix(suffix) { continue }
+            let path = url.appendingPathComponent(name).path
+            guard let attrs = try? fm.attributesOfItem(atPath: path) else { continue }
+            let type = attrs[.type] as? FileAttributeType
+            if type == .typeDirectory { continue }
+            count += 1
+            size += (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            if let date = attrs[.modificationDate] as? Date, latest == nil || date > latest! {
+                latest = date
+            }
+        }
+        return BackupEntry(id: kind, title: kind.title, exists: count > 0, fileCount: count,
+                           byteSize: size, modifiedAt: latest, canRestoreNow: canRestore && count > 0,
+                           requiredCapability: kind.requiredCapability)
+    }
 
     private func resetDirtyZeroSelection() {
         guard let raw = defaults.string(forKey: "tweakArrayV2"),
@@ -1355,54 +2018,10 @@ final class TweakProfileStore: ObservableObject {
         defaults.set(false, forKey: "lara.ota.disabled")
         defaults.set(false, forKey: "lara.screentime.disabled")
 
-        // RemoteView parameters
-        defaults.removeObject(forKey: "homeSnowDensity")
-        defaults.removeObject(forKey: "homeSnowSize")
-        defaults.removeObject(forKey: "homeSnowSpeed")
-        defaults.removeObject(forKey: "homeSnowFillScreen")
-        defaults.removeObject(forKey: "animeClockAnimated")
-        defaults.removeObject(forKey: "animeClockSeconds")
-        defaults.removeObject(forKey: "animeClockScale")
-        defaults.removeObject(forKey: "animeClockTintEnabled")
-        defaults.removeObject(forKey: "animeClockTintHex")
-        defaults.removeObject(forKey: "animeClockOffset")
-        defaults.removeObject(forKey: "statusTintWiFi")
-        defaults.removeObject(forKey: "statusTintCellular")
-        defaults.removeObject(forKey: "statusTintNetwork")
-        defaults.removeObject(forKey: "statusTintBattery")
-        defaults.removeObject(forKey: "nativeIslandGlowRadius")
-        defaults.removeObject(forKey: "nativeIslandGlowOpacity")
-        defaults.removeObject(forKey: "nativeIslandGlowKeepVisible")
-        defaults.removeObject(forKey: "statusBarTimeFormat")
-
-        // Cyanide Home / Standalone parameters
-        defaults.removeObject(forKey: "iconShapeSelection")
-        defaults.removeObject(forKey: "ch_drag_coefficient")
-        defaults.removeObject(forKey: "ch_layout_left")
-        defaults.removeObject(forKey: "ch_layout_right")
-        defaults.removeObject(forKey: "ch_layout_top")
-        defaults.removeObject(forKey: "ch_layout_bottom")
-        defaults.removeObject(forKey: "ch_layout_dock_left")
-        defaults.removeObject(forKey: "ch_layout_dock_right")
-        defaults.removeObject(forKey: "ch_layout_home_scale")
-        defaults.removeObject(forKey: "ch_layout_dock_scale")
-        defaults.removeObject(forKey: "ch_sbc_dock")
-        defaults.removeObject(forKey: "ch_sbc_cols")
-        defaults.removeObject(forKey: "ch_sbc_rows")
-        defaults.removeObject(forKey: "ch_sbc_hide_labels")
-        defaults.removeObject(forKey: "ch_sbc_arrange")
-        defaults.removeObject(forKey: "ch_sbc_first_page")
-        defaults.removeObject(forKey: "ch_sbc_other_page")
-        defaults.removeObject(forKey: "ch_sbc_auto_dock")
-        defaults.removeObject(forKey: "ch_sbc_dock_bundle")
-        defaults.removeObject(forKey: "ch_autoclose_bundles")
-        defaults.removeObject(forKey: "ch_lock_duration_seconds")
-        defaults.removeObject(forKey: "larpFloatingDockRecent")
-        defaults.removeObject(forKey: "larpFloatingDockLibrary")
-        defaults.removeObject(forKey: "cy.nano.max")
-        defaults.removeObject(forKey: "cy.nano.min")
-        defaults.removeObject(forKey: "cy.nano.minChip")
-        defaults.removeObject(forKey: "cy.nano.minQuick")
+        for k in Self.exportStringKeys where k != "cy.powercuff.level" { defaults.removeObject(forKey: k) }
+        for k in Self.exportDoubleKeys { defaults.removeObject(forKey: k) }
+        for k in Self.exportIntKeys { defaults.removeObject(forKey: k) }
+        for k in Self.exportBoolKeys { defaults.removeObject(forKey: k) }
     }
 
     private func reapplySystemColors(mgr: laramgr, overrides: [String: [UInt8]]) -> (ok: Bool, message: String) {
@@ -1419,10 +2038,10 @@ final class TweakProfileStore: ObservableObject {
             var patched = 0
             for e in parsed {
                 guard let rgba = overrides[e.name], rgba.count == 4 else { continue }
-                data[e.coloroff]     = rgba[2] // B
-                data[e.coloroff + 1] = rgba[1] // G
-                data[e.coloroff + 2] = rgba[0] // R
-                data[e.coloroff + 3] = rgba[3] // A
+                data[e.coloroff]     = rgba[2]
+                data[e.coloroff + 1] = rgba[1]
+                data[e.coloroff + 2] = rgba[0]
+                data[e.coloroff + 3] = rgba[3]
                 patched += 1
             }
             guard patched > 0 else { return (false, "No matching color entries") }
