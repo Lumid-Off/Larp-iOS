@@ -47,9 +47,8 @@ struct GestaltView: View {
     @State private var nuggetValues: [String: Bool] = [:]
     
     var body: some View {
-        NavigationStack {
-            List {
-                Section(header: HeaderLabel(text: "Applying", icon: "checkmark")) {
+        List {
+            Section(header: HeaderLabel(text: "Applying", icon: "checkmark")) {
                     Button {
                         applyGestalt()
                     } label: {
@@ -160,6 +159,7 @@ struct GestaltView: View {
                                 .frame(width: 24, height: 22)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(Text(L("Device Spoofing Info")))
                     }
                 }
                 
@@ -349,14 +349,13 @@ struct GestaltView: View {
             .sheet(isPresented: $mgShowFileSheet) {
                 GestaltFileView()
             }
-            .alert("Warning", isPresented: $showgestaltwarn) {
-                Button("Alright.", role: .cancel) {
-                    showgestaltwarn = false
-                    gestaltwarn = false
-                }
-            } message: {
-                Text("This stuff is risky! You may temporarily break your device, cause it to crash, or even bootloop. Dont say I didnt warn you.")
+        .alert("Warning", isPresented: $showgestaltwarn) {
+            Button("Alright.", role: .cancel) {
+                showgestaltwarn = false
+                gestaltwarn = false
             }
+        } message: {
+            Text("This stuff is risky! You may temporarily break your device, cause it to crash, or even bootloop. Dont say I didnt warn you.")
         }
     }
     
@@ -455,8 +454,14 @@ struct GestaltView: View {
             
             if FileManager.default.fileExists(atPath: mgSavedURL.path) {
                 let restored = try loadMutablePlistDictionary(from: mgSavedURL)
-                _ = try verifyPlist(restored, targetPath: mgCurrentPath)
+                let mgData = try verifyPlist(restored, targetPath: mgCurrentPath)
+                let result = mgr.lara_overwritefile(target: mgCurrentPath, data: mgData, fallback_vfs: false)
+                guard result.ok else {
+                    throw "Overwrite failed: \(result.message)"
+                }
                 mgCurrentDict = restored
+                prepareGestaltData()
+                Alertinator.shared.alert(title: "Restored MobileGestalt!", body: "Original MobileGestalt backup and preference keys have been restored. Respring to apply.", actionLabel: "Respring", action: { mgr.respring() })
             } else {
                 throw "No MobileGestalt file found!"
             }

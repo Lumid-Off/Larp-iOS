@@ -15,7 +15,7 @@ struct LocationServicesView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "location.fill")) {
+            Section(header: HeaderLabel(text: "Status", icon: "location.fill")) {
                 HStack {
                     Text(L("Location Services"))
                     Spacer()
@@ -31,7 +31,7 @@ struct LocationServicesView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section(header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")) {
                 Button {
                     setEnabled(true)
                 } label: {

@@ -31,7 +31,7 @@ struct SnowBoardLiteView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Selected Theme"), icon: "paintpalette")) {
+            Section(header: HeaderLabel(text: "Selected Theme", icon: "paintpalette")) {
                 HStack {
                     Text(L("Current"))
                     Spacer()
@@ -55,7 +55,7 @@ struct SnowBoardLiteView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Themes"), icon: "square.grid.2x2")) {
+            Section(header: HeaderLabel(text: "Themes", icon: "square.grid.2x2")) {
                 themeRow(id: "builtin-ios6", name: L("iOS 6 Theme"), builtIn: true, iconsPath: nil)
                 ForEach(themes.indices, id: \.self) { i in
                     let t = themes[i]
@@ -73,7 +73,7 @@ struct SnowBoardLiteView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Import"), icon: "square.and.arrow.down")) {
+            Section(header: HeaderLabel(text: "Import", icon: "square.and.arrow.down")) {
                 Button {
                     showFolderImporter = true
                 } label: {
@@ -90,6 +90,9 @@ struct SnowBoardLiteView: View {
         }
         .navigationTitle("SnowBoard Lite")
         .onAppear {
+            if UserDefaults.standard.string(forKey: "SnowBoardLiteSelectedThemeID") == nil {
+                UserDefaults.standard.set("builtin-ios6", forKey: "SnowBoardLiteSelectedThemeID")
+            }
             cySyncVarRW(mgr)
             reloadManifest()
         }
@@ -108,15 +111,20 @@ struct SnowBoardLiteView: View {
         } label: {
             HStack(spacing: 10) {
                 if !builtIn, let iconsPath {
-                    HStack(spacing: 4) {
-                        ForEach(previewIDs.prefix(4), id: \.self) { bid in
-                            if let img = UIImage(contentsOfFile: iconsPath + "/" + bid + ".png") {
-                                Image(uiImage: img)
+                    let previewImages = previewIDs.prefix(4).compactMap { UIImage(contentsOfFile: iconsPath + "/" + $0 + ".png") }
+                    if previewImages.isEmpty {
+                        Image(systemName: "photo.stack")
+                            .frame(width: 60)
+                    } else {
+                        HStack(spacing: 4) {
+                            ForEach(previewImages.indices, id: \.self) { idx in
+                                Image(uiImage: previewImages[idx])
                                     .resizable()
-                                    .frame(width: 28, height: 28)
+                                    .frame(width: 26, height: 26)
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                             }
                         }
+                        .frame(minWidth: 60, alignment: .leading)
                     }
                 } else {
                     Image(systemName: "photo.stack")
@@ -133,7 +141,7 @@ struct SnowBoardLiteView: View {
     }
 
     private func selectedName() -> String {
-        if selectedID == "builtin-ios6" { return "iOS 6 Theme" }
+        if selectedID == "builtin-ios6" { return L("iOS 6 Theme") }
         if let t = themes.first(where: { ($0["id"] as? String) == selectedID }) {
             return t["name"] as? String ?? selectedID
         }

@@ -161,114 +161,126 @@ struct SystemColor: View {
     let syspath = "/System/Library/PrivateFrameworks/CoreUI.framework/DesignLibrary-iOS.bundle/iOSRepositories/DarkStandard.car"
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(entries.indices, id: \.self) { i in
-                        let e = entries[i]
-                        
-                        HStack {
-                            ColorPicker("", selection: Binding(
-                                get: { e.color },
-                                set: { newColor in
-                                    let ui = UIColor(newColor)
-                                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-                                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-                                    
-                                    entries[i].r = clamptouint8(r)
-                                    entries[i].g = clamptouint8(g)
-                                    entries[i].b = clamptouint8(b)
-                                    entries[i].a = clamptouint8(a)
-                                }
-                            ))
-                            .labelsHidden()
-                            .frame(width: 40)
-                            
-                            VStack(alignment: .leading) {
-                                Text(e.name)
-                                    .font(.caption)
-                                    .bold()
+        List {
+            Section {
+                ForEach(entries.indices, id: \.self) { i in
+                    let e = entries[i]
+                    
+                    HStack {
+                        ColorPicker("", selection: Binding(
+                            get: { e.color },
+                            set: { newColor in
+                                let ui = UIColor(newColor)
+                                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                                ui.getRed(&r, green: &g, blue: &b, alpha: &a)
                                 
-                                Text(e.hex)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundColor(.secondary)
+                                entries[i].r = clamptouint8(r)
+                                entries[i].g = clamptouint8(g)
+                                entries[i].b = clamptouint8(b)
+                                entries[i].a = clamptouint8(a)
                             }
-                            
-                            Spacer()
-                        }
-                    }
-                } footer: {
-                    Text("[Respring](https://roooot.dev/respring.html) to apply. \n")
-                    + Text(L(status))
-                }
-                
-                Section {
-                    HStack(alignment: .top) {
-                        AsyncImage(url: URL(string: "https://github.com/yupa-tt.png")) { image in
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        } placeholder: {
-                            ProgressView()
-                        }
-                        .frame(width: 40, height: 40)
-                        .clipShape(Circle())
+                        ))
+                        .labelsHidden()
+                        .frame(width: 40)
                         
                         VStack(alignment: .leading) {
-                            Text("Yupa")
-                                .font(.headline)
+                            Text(e.name)
+                                .font(.caption)
+                                .bold()
                             
-                            Text("The original [SystemColors Patcher](https://yupa-tt.github.io/SystemColor/).")
-                                .font(.subheadline)
-                                .foregroundColor(Color.secondary)
+                            Text(e.hex)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(.secondary)
                         }
                         
                         Spacer()
                     }
-                    .onTapGesture {
-                        if let url = URL(string: "https://github.com/yupa-tt"),
-                           UIApplication.shared.canOpenURL(url) {
-                            UIApplication.shared.open(url)
-                        }
-                    }
-                } header: {
-                    Text("Credits")
                 }
+            } footer: {
+                Text("[Respring](https://roooot.dev/respring.html) to apply. \n")
+                + Text(L(status))
             }
-            .navigationTitle("SystemColors")
-            .toolbar {
-                Button {
-                    apply()
+
+            Section {
+                Button(role: .destructive) {
+                    restoreOriginal()
                 } label: {
-                    Image(systemName: "checkmark.circle.fill")
+                    Label(L("Restore Original Colors"), systemImage: "arrow.counterclockwise")
                 }
+                .disabled(!FileManager.default.fileExists(atPath: TweakProfileStore.systemColorBackupURL.path))
             }
-            .onAppear(perform: load)
+            
+            Section {
+                HStack(alignment: .top) {
+                    AsyncImage(url: URL(string: "https://github.com/yupa-tt.png")) { image in
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    } placeholder: {
+                        ProgressView()
+                    }
+                    .frame(width: 40, height: 40)
+                    .clipShape(Circle())
+                    
+                    VStack(alignment: .leading) {
+                        Text("Yupa")
+                            .font(.headline)
+                        
+                        Text("The original [SystemColors Patcher](https://yupa-tt.github.io/SystemColor/).")
+                            .font(.subheadline)
+                            .foregroundColor(Color.secondary)
+                    }
+                    
+                    Spacer()
+                }
+                .onTapGesture {
+                    if let url = URL(string: "https://github.com/yupa-tt"),
+                       UIApplication.shared.canOpenURL(url) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            } header: {
+                Text("Credits")
+            }
         }
+        .navigationTitle("SystemColors")
+        .toolbar {
+            Button {
+                apply()
+            } label: {
+                Image(systemName: "checkmark.circle.fill")
+            }
+            .accessibilityLabel(Text(L("Apply")))
+        }
+        .onAppear(perform: load)
     }
 
     func load() {
         let path = syspath
-        let url = URL(fileURLWithPath: path)
+        let backupURL = TweakProfileStore.systemColorBackupURL
+        let sourceURL = FileManager.default.fileExists(atPath: backupURL.path) ? backupURL : URL(fileURLWithPath: path)
 
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: sourceURL)
             ogdata = data
 
             let parsed = try carparser.parse(data)
             parsedentries = parsed
 
+            let savedOverrides = TweakProfileStore.shared.profile.systemColorOverrides
             entries = parsed.map {
-                entry(
+                let override = savedOverrides[$0.name]
+                let hasOverride = override?.count == 4
+                return entry(
                     name: $0.name,
                     ogr: $0.ogr,
                     ogg: $0.ogg,
                     ogb: $0.ogb,
                     oga: $0.oga,
-                    r: $0.ogr,
-                    g: $0.ogg,
-                    b: $0.ogb,
-                    a: $0.oga
+                    r: hasOverride ? override![0] : $0.ogr,
+                    g: hasOverride ? override![1] : $0.ogg,
+                    b: hasOverride ? override![2] : $0.ogb,
+                    a: hasOverride ? override![3] : $0.oga
                 )
             }
 
@@ -286,11 +298,22 @@ struct SystemColor: View {
             return
         }
 
+        let backupURL = TweakProfileStore.systemColorBackupURL
+        if !FileManager.default.fileExists(atPath: backupURL.path) {
+            try? FileManager.default.createDirectory(at: backupURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? original.write(to: backupURL, options: .atomic)
+        }
+
+        var overrides: [String: [UInt8]] = [:]
         for i in 0..<parsedentries.count {
             parsedentries[i].r = entries[i].r
             parsedentries[i].g = entries[i].g
             parsedentries[i].b = entries[i].b
             parsedentries[i].a = entries[i].a
+            if entries[i].r != entries[i].ogr || entries[i].g != entries[i].ogg ||
+                entries[i].b != entries[i].ogb || entries[i].a != entries[i].oga {
+                overrides[entries[i].name] = [entries[i].r, entries[i].g, entries[i].b, entries[i].a]
+            }
         }
 
         for e in parsedentries {
@@ -309,9 +332,28 @@ struct SystemColor: View {
         }
 
         let res = mgr.lara_overwritefile(target: syspath, source: tmp)
+        if res.ok {
+            TweakProfileStore.shared.update { $0.systemColorOverrides = overrides }
+        }
         status = res.ok ? L("Patched!") : LF("Failed: %@", res.message)
 
         try? FileManager.default.removeItem(atPath: tmp)
+    }
+
+    func restoreOriginal() {
+        let backupURL = TweakProfileStore.systemColorBackupURL
+        guard FileManager.default.fileExists(atPath: backupURL.path) else {
+            status = L("No original backup found.")
+            return
+        }
+        let res = mgr.lara_overwritefile(target: syspath, source: backupURL.path)
+        if res.ok {
+            TweakProfileStore.shared.update { $0.systemColorOverrides = [:] }
+            load()
+            status = L("Original colors restored. Respring to apply.")
+        } else {
+            status = LF("Failed: %@", res.message)
+        }
     }
     
     func clamptouint8(_ value: CGFloat) -> UInt8 {

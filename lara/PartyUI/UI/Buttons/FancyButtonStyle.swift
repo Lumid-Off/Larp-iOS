@@ -9,12 +9,14 @@ import SwiftUI
 
 public struct FancyButtonStyle: PrimitiveButtonStyle {
     var color: Color = .accentColor
+    var foregroundStyle: Color = .accentColor
     var shape: Shape
     var useFullWidth: Bool
     @Environment(\.isEnabled) private var isEnabled
     
     public init(color: Color = .accentColor, foregroundStyle: Color = .accentColor, shape: Shape = .rect(cornerRadius: cornerRad.component), useFullWidth: Bool = true) {
         self.color = color
+        self.foregroundStyle = foregroundStyle
         self.shape = shape
         self.useFullWidth = useFullWidth
     }
@@ -23,7 +25,7 @@ public struct FancyButtonStyle: PrimitiveButtonStyle {
         if #available(iOS 19.0, *) {
             configuration.label
                 .buttonStyle(.plain)
-                .foregroundStyle(isEnabled ? color : .gray)
+                .foregroundStyle(isEnabled ? foregroundStyle : .gray)
                 .frame(maxWidth: useFullWidth ? .infinity : nil)
                 .padding()
                 .glassEffect(.regular.interactive().tint(isEnabled ? color.opacity(0.2) : Color(.systemGray).opacity(0.2)), in: AnyShape(shape))
@@ -31,12 +33,11 @@ public struct FancyButtonStyle: PrimitiveButtonStyle {
         } else {
             configuration.label
                 .buttonStyle(.plain)
-                .foregroundStyle(isEnabled ? color : .gray)
+                .foregroundStyle(isEnabled ? foregroundStyle : .gray)
                 .frame(maxWidth: useFullWidth ? .infinity : nil)
                 .padding()
                 .background(isEnabled ? color.opacity(0.2) : Color(.systemGray).opacity(0.2), in: AnyShape(shape))
                 .background(.ultraThinMaterial, in: AnyShape(shape))
-                .brightness(0.1)
                 .onTapGesture(perform: configuration.trigger)
                 .modifier(FadeAnimation())
         }

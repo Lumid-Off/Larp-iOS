@@ -40,7 +40,7 @@ struct VarCleanView: View {
 
     var body: some View {
         List {
-            Section("Status") {
+            Section {
                 Text(L(cleanupok
                      ? "Cleanup enabled via sandbox escape."
                      : "Detection only. Escape the sandbox to delete matched paths."))
@@ -51,12 +51,16 @@ struct VarCleanView: View {
                         .foregroundColor(.secondary)
                         .font(.footnote)
                 }
+            } header: {
+                HeaderLabel(text: "Status", icon: "info.circle")
             }
 
             if groups.isEmpty && !isrefreshing {
-                Section("Matches") {
+                Section {
                     Text("No blacklisted residue from VarCleanRules.json was found.")
                         .foregroundColor(.secondary)
+                } header: {
+                    HeaderLabel(text: "Matches", icon: "checkmark.shield")
                 }
             } else {
                 ForEach(groups.indices, id: \.self) { groupidx in
@@ -68,7 +72,9 @@ struct VarCleanView: View {
                                 groups[groupidx].items[itemidx].isselected.toggle()
                             } label: {
                                 HStack(spacing: 12) {
-                                    Text(item.issymlink ? "🔗" : (item.isdir ? "🗂️" : "📄"))
+                                    Image(systemName: item.issymlink ? "link" : (item.isdir ? "folder.fill" : "doc.fill"))
+                                        .foregroundColor(item.issymlink ? .purple : (item.isdir ? .blue : .secondary))
+                                        .frame(width: 22)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.name)
                                             .foregroundColor(.primary)

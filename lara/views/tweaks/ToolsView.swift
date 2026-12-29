@@ -15,15 +15,12 @@ struct procentry: Identifiable, Hashable {
 
 struct ToolsView: View {
     @ObservedObject private var mgr = laramgr.shared
-    @State private var isaslr: Bool = aslrstate
-    @State var showtoken: Bool = false
     @AppStorage("lara.sbx.issuedToken") private var token: String = ""
     @State private var issueclass: tokenclass = .rw
     @State private var issuepath: String = "/"
     @State private var uid: uid_t = getuid()
     @State private var pid: pid_t = getpid()
     @State private var status: String?
-    @State private var crashname: String = "SpringBoard"
     
     private enum tokenclass: String, CaseIterable, Identifiable {
         case read = "com.apple.app-sandbox.read"
@@ -45,40 +42,11 @@ struct ToolsView: View {
         List {
             if !mgr.dsready {
                 Section {
-                    Text("Kernel R/W is not ready. Run the exploit first.")
+                    Text("Kernel R/W is not ready. Run Start on the Home tab first.")
                         .foregroundColor(.secondary)
                 } header: {
-                    Text("Status")
+                    HeaderLabel(text: "Status", icon: "info.circle")
                 }
-            }
-
-            Section {
-                HStack {
-                    Text("ASLR:")
-                    
-                    Spacer()
-                    
-                    Text(L(isaslr ? "enabled" : "disabled"))
-                        .foregroundColor(isaslr ? Color.red : Color.green)
-                        .monospaced()
-                    
-                    Button {
-                        isaslr = aslrstate
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                }
-                
-                Button {
-                    toggleaslr()
-                    isaslr = aslrstate
-                } label: {
-                    Text("Toggle ASLR")
-                }
-            } header: {
-                Text("ASLR")
-            } footer: {
-                Text("Address Space Layout Randomization. Probably not useful for you.")
             }
             
             Section {
@@ -113,10 +81,10 @@ struct ToolsView: View {
 
                     Button {
                         uid = getuid()
-                        print(uid)
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .accessibilityLabel(Text(L("Refresh UID")))
                 }
 
                 HStack {
@@ -129,37 +97,13 @@ struct ToolsView: View {
 
                     Button {
                         pid = getpid()
-                        print(pid)
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .accessibilityLabel(Text(L("Refresh PID")))
                 }
             } header: {
-                Text("Process")
-            }
-
-            Section {
-                HStack {
-                    Text("Process: ")
-                    Spacer()
-                    TextField("e.g. SpringBoard", text: $crashname)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .foregroundColor(.secondary)
-                        .monospaced()
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                Button("Crash") {
-                    crashname.withCString { cstr in
-                        _ = crashproc(cstr)
-                    }
-                }
-                .disabled(crashname.isEmpty)
-            } header: {
-                Text("Crasher")
-            } footer: {
-                Text("Crashes the selected process")
+                HeaderLabel(text: "Process", icon: "cpu")
             }
 
             Section {
@@ -174,28 +118,22 @@ struct ToolsView: View {
                 }
                 .disabled(!mgr.sbxready)
             } header: {
-                Text("Pocket Poster")
+                HeaderLabel(text: "Pocket Poster", icon: "photo.on.rectangle")
             } footer: {
-                Text("Get the needed hashes for Pocket Poster without the need of a PC.")
+                Text(mgr.sbxready ? "Get the needed hashes for Pocket Poster without the need of a PC." : "Needs sandbox escape (SBX).")
             }
             
             Section {
                 HStack {
-                    if showtoken {
-                        Text(L(mgr.sbxready ? "tkn" : "No Saved Token."))
+                    if !token.isEmpty {
+                        Text(token)
                             .foregroundColor(.secondary)
                             .monospaced()
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     } else {
-                        if !token.isEmpty {
-                            Text(token)
-                                .foregroundColor(.secondary)
-                                .monospaced()
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        } else {
-                            Text("No Saved Token.")
-                                .foregroundColor(.secondary)
-                        }
+                        Text("No Saved Token.")
+                            .foregroundColor(.secondary)
                     }
                     
                     Spacer()
@@ -205,6 +143,7 @@ struct ToolsView: View {
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
+                    .accessibilityLabel(Text(L("Copy Token")))
                     .disabled(token.isEmpty)
                 }
                 .contextMenu {
@@ -240,30 +179,33 @@ struct ToolsView: View {
                         .monospaced()
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .multilineTextAlignment(.trailing)
                 }
 
                 Button {
-                    token = mgr.sbxissuetoken(extClass: issueclass.rawValue, path: issuepath) ?? ""
+                    if let issued = mgr.sbxissuetoken(extClass: issueclass.rawValue, path: issuepath), !issued.isEmpty {
+                        token = issued
+                        status = "Sandbox token issued."
+                    } else {
+                        status = "Failed to issue sandbox token for this path."
+                    }
                 } label: {
                     Text("Issue Token")
                 }
                 .disabled(!mgr.sbxready)
             } header: {
-                Text("Sandbox")
+                HeaderLabel(text: "Sandbox", icon: "lock.open")
+            } footer: {
+                if !mgr.sbxready {
+                    Text("Needs sandbox escape (SBX).")
+                }
             }
         }
-        .navigationTitle("Tools")
-        .alert("Status", isPresented: .constant(status != nil)) {
-                Button("OK") { status = nil }
-            } message: {
-                Text(L(status ?? ""))
-            }
-        .onAppear {
-            if mgr.dsready {
-                getaslrstate()
-                isaslr = aslrstate
-            }
+        .navigationTitle("Extra Tools")
+        .alert("Status", isPresented: Binding(get: { status != nil }, set: { if !$0 { status = nil } })) {
+            Button("OK") { status = nil }
+        } message: {
+            Text(L(status ?? ""))
         }
     }
 }

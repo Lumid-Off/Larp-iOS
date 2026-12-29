@@ -41,16 +41,23 @@ struct PasscodeExploreView: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14)], spacing: 14) {
-                ForEach(displayed) { theme in
-                    PasscodeGalleryCard(
-                        theme: theme,
-                        previewURL: gallery.previewURL(for: theme),
-                        isDownloading: gallery.isDownloading(theme)
-                    ) { Task { await handleDownload(theme) } }
+            if gallery.isLoading && gallery.themes.isEmpty {
+                loadingView
+            } else if let error = gallery.loadError, gallery.themes.isEmpty {
+                errorView(error)
+                    .padding()
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14)], spacing: 14) {
+                    ForEach(displayed) { theme in
+                        PasscodeGalleryCard(
+                            theme: theme,
+                            previewURL: gallery.previewURL(for: theme),
+                            isDownloading: gallery.isDownloading(theme)
+                        ) { Task { await handleDownload(theme) } }
+                    }
                 }
+                .padding()
             }
-            .padding()
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {

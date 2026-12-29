@@ -178,6 +178,12 @@ final class KeepAliveManager: ObservableObject {
         }
     }
 
+    func restoreIfEnabled() {
+        if enabled && !running {
+            apply(enabled: true)
+        }
+    }
+
     func apply(enabled newValue: Bool) {
         lock.lock()
         defer { lock.unlock() }

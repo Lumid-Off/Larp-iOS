@@ -27,9 +27,8 @@ struct WhitelistView: View {
     @State private var patching = false
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
+        List {
+            Section {
                     Button {
                         loadall()
                     } label: {
@@ -49,7 +48,7 @@ struct WhitelistView: View {
                     }
                     .disabled(!mgr.sbxready || patching)
                 } header: {
-                    Text("Actions")
+                    HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
                 } footer: {
                     Text("Overwrites MobileIdentityData blacklist files with an empty plist.")
                 }
@@ -70,15 +69,14 @@ struct WhitelistView: View {
                 }
             }
             .navigationTitle("Whitelist")
-            .alert("Status", isPresented: .constant(status != nil)) {
+            .alert("Status", isPresented: Binding(get: { status != nil }, set: { if !$0 { status = nil } })) {
                 Button("OK") { status = nil }
             } message: {
                 Text(L(status ?? ""))
             }
-            .onAppear {
-                if mgr.sbxready {
-                    loadall()
-                }
+        .onAppear {
+            if mgr.sbxready {
+                loadall()
             }
         }
     }

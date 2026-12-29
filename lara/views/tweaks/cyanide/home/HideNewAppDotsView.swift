@@ -36,6 +36,7 @@ struct HideNewAppDotsView: View {
             ch_hide_new_app_dots()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.hideNewAppDots = true } }
             status = ok ? L("New app dots hidden for this session.")
                         : L("Hide New App Dots failed or was partial. Check the log.")
         }
@@ -44,11 +45,12 @@ struct HideNewAppDotsView: View {
     private func undo() {
         running = true
         CyanideHomeRuntime.runSpringBoard(mgr, name: "Undo Hide New App Dots") {
-            _ = ch_tweak_undo_i(2)
-            return true
-        } completion: { _ in
+            ch_tweak_undo_i(2)
+        } completion: { ok in
             running = false
-            status = L("Undo completed.")
+            if ok { TweakProfileStore.shared.update { $0.hideNewAppDots = false } }
+            status = ok ? L("Undo completed.")
+                        : L("No saved undo state in this SpringBoard session. Respring to restore stock.")
         }
     }
 }

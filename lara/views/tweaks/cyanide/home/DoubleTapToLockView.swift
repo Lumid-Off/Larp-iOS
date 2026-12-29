@@ -36,6 +36,7 @@ struct DoubleTapToLockView: View {
             ch_double_tap_to_lock()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.doubleTapToLock = true } }
             status = ok ? L("Double-tap to lock enabled.")
                         : L("Double-Tap to Lock failed. Check the log.")
         }
@@ -44,11 +45,12 @@ struct DoubleTapToLockView: View {
     private func undo() {
         running = true
         CyanideHomeRuntime.runSpringBoard(mgr, name: "Undo Double-Tap to Lock") {
-            _ = ch_tweak_undo_i(5)
-            return true
-        } completion: { _ in
+            ch_tweak_undo_i(5)
+        } completion: { ok in
             running = false
-            status = L("Undo completed.")
+            if ok { TweakProfileStore.shared.update { $0.doubleTapToLock = false } }
+            status = ok ? L("Undo completed.")
+                        : L("No saved undo state in this SpringBoard session. Respring to restore stock.")
         }
     }
 }

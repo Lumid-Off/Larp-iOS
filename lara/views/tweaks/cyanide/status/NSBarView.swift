@@ -22,7 +22,7 @@ struct NSBarView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "wifi")) {
+            Section(header: HeaderLabel(text: "Status", icon: "wifi")) {
                 HStack {
                     Text(L("Overlay"))
                     Spacer()
@@ -35,7 +35,7 @@ struct NSBarView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Layout"), icon: "rectangle.3.group")) {
+            Section(header: HeaderLabel(text: "Layout", icon: "rectangle.3.group")) {
                 Picker(L("Position"), selection: $position) {
                     ForEach(0..<positions.count, id: \.self) { i in
                         Text(positions[i]).tag(i)
@@ -51,7 +51,7 @@ struct NSBarView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section(header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")) {
                 Button {
                     start()
                 } label: {

@@ -59,9 +59,12 @@ struct FloatingDockView: View {
         } completion: { ok in
             running = false
             hasState = ch_floatingdock_has_state()
+            if ok {
+                TweakProfileStore.shared.update { $0.floatingDockEnabled = true }
+                updateOptions()
+            }
             status = ok ? L("iPad Dock enabled for this session.")
                         : L("Could not enable the iPad Dock. Check the log.")
-            if ok { updateOptions() }
         }
     }
 
@@ -85,6 +88,9 @@ struct FloatingDockView: View {
         } completion: { ok in
             running = false
             hasState = ch_floatingdock_has_state()
+            if ok {
+                TweakProfileStore.shared.update { $0.floatingDockEnabled = false }
+            }
             status = ok ? L("Stock Dock restored.") : L("Cleanup was partial; respring restores the stock Dock.")
         }
     }

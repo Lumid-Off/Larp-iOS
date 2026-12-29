@@ -15,11 +15,11 @@ struct DynamicStageLiteView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Options"), icon: "rectangle.stack")) {
+            Section(header: HeaderLabel(text: "Options", icon: "rectangle.stack")) {
                 Stepper(LF("Max floating apps: %d", maxSlots), value: $maxSlots, in: 1...4)
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     apply()
                 } label: {
@@ -39,10 +39,10 @@ struct DynamicStageLiteView: View {
                 if !status.isEmpty {
                     Text(status).font(.caption).foregroundColor(.secondary)
                 }
-            }
-
-            Section(footer: Text(L("Installs a floating picker and app windows in SpringBoard. A respring or Stop removes them. Keep the SpringBoard RemoteCall session open while this is running."))) {
-                EmptyView()
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Installs a floating picker and app windows in SpringBoard. A respring or Stop removes them. Keep the SpringBoard RemoteCall session open while this is running."))
             }
 
             CyanideStatusLogBox()
@@ -66,6 +66,7 @@ struct DynamicStageLiteView: View {
             DispatchQueue.main.async {
                 working = false
                 running = cy_stagestrip_running()
+                if ok { TweakProfileStore.shared.update { $0.dynamicStageEnabled = true } }
                 status = ok ? L("Dynamic Stage Lite installed.") : L("Install failed. Check the log.")
                 mgr.logmsg("[DynamicStageLite] apply ok=\(ok) slots=\(slots)")
             }
@@ -82,6 +83,7 @@ struct DynamicStageLiteView: View {
             DispatchQueue.main.async {
                 working = false
                 running = cy_stagestrip_running()
+                TweakProfileStore.shared.update { $0.dynamicStageEnabled = false }
                 status = ok ? L("Stopped.") : L("Stop incomplete; respring to clear.")
                 mgr.logmsg("[DynamicStageLite] stop ok=\(ok)")
             }

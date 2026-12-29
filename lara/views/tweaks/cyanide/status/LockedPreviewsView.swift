@@ -14,7 +14,7 @@ struct LockedPreviewsView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "bell.badge")) {
+            Section(header: HeaderLabel(text: "Status", icon: "bell.badge")) {
                 HStack {
                     Text(L("Relock pending"))
                     Spacer()
@@ -24,7 +24,7 @@ struct LockedPreviewsView: View {
                     Text(status).font(.caption).foregroundColor(.secondary)
                 }
             }
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     run(L("Apply")) { cy_lockedpreviews_apply($0) }
                 } label: {
@@ -39,12 +39,16 @@ struct LockedPreviewsView: View {
                 .disabled(working || !mgr.rcready)
                 Button {
                     cy_lockedpreviews_forget()
+                    TweakProfileStore.shared.update { $0.lockedPreviewsEnabled = false }
                     status = L("Forgot saved state.")
                 } label: {
                     Label(L("Forget Saved State"), systemImage: "xmark.circle")
                 }
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Makes BulletinBoard treat Face ID-protected apps as unlocked for preview settings. Opening the app still requires Face ID."))
             }
-            Section(footer: Text(L("Makes BulletinBoard treat Face ID-protected apps as unlocked for preview settings. Opening the app still requires Face ID."))) { EmptyView() }
             CyanideStatusLogBox()
         }
         .navigationTitle("Locked App Previews")
@@ -63,6 +67,10 @@ struct LockedPreviewsView: View {
             DispatchQueue.main.async {
                 working = false
                 relockPending = cy_lockedpreviews_relock_pending()
+                if ok {
+                    let isApply = label == L("Apply")
+                    TweakProfileStore.shared.update { $0.lockedPreviewsEnabled = isApply }
+                }
                 status = ok ? LF("%@ succeeded.", label) : LF("%@ failed. Check the log.", label)
                 mgr.logmsg("[LockedPreviews] \(label) ok=\(ok)")
             }

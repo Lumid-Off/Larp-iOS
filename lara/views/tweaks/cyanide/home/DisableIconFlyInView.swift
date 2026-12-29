@@ -36,6 +36,7 @@ struct DisableIconFlyInView: View {
             ch_disable_icon_fly_in()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.disableIconFlyIn = true } }
             status = ok ? L("Icon fly-in disabled for this session.")
                         : L("Disable Icon Fly-In failed. Check the log.")
         }
@@ -44,11 +45,12 @@ struct DisableIconFlyInView: View {
     private func undo() {
         running = true
         CyanideHomeRuntime.runSpringBoard(mgr, name: "Undo Disable Icon Fly-In") {
-            _ = ch_tweak_undo_i(1)
-            return true
-        } completion: { _ in
+            ch_tweak_undo_i(1)
+        } completion: { ok in
             running = false
-            status = L("Undo completed.")
+            if ok { TweakProfileStore.shared.update { $0.disableIconFlyIn = false } }
+            status = ok ? L("Undo completed.")
+                        : L("No saved undo state in this SpringBoard session. Respring to restore stock.")
         }
     }
 }

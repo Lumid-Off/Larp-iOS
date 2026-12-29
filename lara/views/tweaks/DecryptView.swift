@@ -39,48 +39,57 @@ struct DecryptView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if !mgr.sbxready {
-                    Section {
-                        Text("Sandbox escape not ready. Run the sandbox escape first.")
-                            .foregroundColor(.secondary)
-                    } header: { Text("Status") }
-                }
-
-                HStack {
-                    TextField("Search", text: $query)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button(action: loadApps) {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .disabled(!mgr.sbxready || decryptingbid != nil)
-                }
-
-                if let error = errormsg {
-                    Section {
-                        PlainAlert(title: "Error", icon: "exclamationmark.triangle", text: error, color: .red)
-                    }
-                }
-
+        List {
+            if !mgr.sbxready {
                 Section {
-                    if filteredapps.isEmpty {
-                        Text(L(query.isEmpty ? "Loading..." : "No matches."))
-                            .foregroundColor(.secondary)
-                    } else {
-                        ForEach(filteredapps) { app in
-                            AppRow(app: app, isdecrypting: decryptingbid == app.bundleID) {
-                                startDecrypt(app)
-                            }
-                        }
-                    }
+                    Text("Sandbox escape not ready. Run Prepare on the Home tab first.")
+                        .foregroundColor(.secondary)
                 } header: {
-                    HeaderLabel(text: "Installed Apps", icon: "app.badge")
+                    HeaderLabel(text: "Status", icon: "info.circle")
                 }
             }
-            .navigationTitle("App Decrypt")
+
+            if let error = errormsg {
+                Section {
+                    PlainAlert(title: "Error", icon: "exclamationmark.triangle", text: error, color: .red)
+                }
+            }
+
+            Section {
+                if filteredapps.isEmpty {
+                    if query.isEmpty && mgr.sbxready {
+                        HStack {
+                            Text(L("Loading…"))
+                            Spacer()
+                            ProgressView()
+                        }
+                        .foregroundColor(.secondary)
+                    } else {
+                        Text(L(query.isEmpty ? "No apps found." : "No matches."))
+                            .foregroundColor(.secondary)
+                    }
+                } else {
+                    ForEach(filteredapps) { app in
+                        AppRow(app: app, isdecrypting: decryptingbid == app.bundleID) {
+                            startDecrypt(app)
+                        }
+                    }
+                }
+            } header: {
+                HeaderLabel(text: "Installed Apps", icon: "app.badge")
+            }
         }
+        .searchable(text: $query, prompt: Text(L("Search")))
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button(action: loadApps) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel(Text(L("Refresh")))
+                .disabled(!mgr.sbxready || decryptingbid != nil)
+            }
+        }
+        .navigationTitle("App Decrypt")
         .onAppear {
             set_log_callback { msg in
                 guard let msg = msg else { return }
@@ -363,9 +372,11 @@ struct AppRow: View {
                     .resizable().frame(width: 40, height: 40)
                     .clipShape(RoundedRectangle(cornerRadius: 9))
             } else {
-                Image("unknown")
-                    .resizable().frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                Image(systemName: "app.dashed")
+                    .font(.title3)
+                    .foregroundColor(.secondary)
+                    .frame(width: 40, height: 40)
+                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
             }
 
             VStack(alignment: .leading, spacing: 2) {

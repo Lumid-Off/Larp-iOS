@@ -22,7 +22,7 @@ struct PowercuffView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Thermal Level"), icon: "thermometer")) {
+            Section(header: HeaderLabel(text: "Thermal Level", icon: "thermometer")) {
                 ForEach(levels, id: \.0) { item in
                     Button {
                         level = item.0
@@ -38,7 +38,7 @@ struct PowercuffView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section(header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")) {
                 Button {
                     apply(level)
                 } label: {

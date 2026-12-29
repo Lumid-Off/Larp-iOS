@@ -13,6 +13,7 @@ struct LiveWPView: View {
     @AppStorage("LiveWPVideoPath") private var videoPath: String = ""
     @State private var status = ""
     @State private var showImporter = false
+    @State private var working = false
 
     private var docs: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -20,7 +21,7 @@ struct LiveWPView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Video"), icon: "video")) {
+            Section(header: HeaderLabel(text: "Video", icon: "video")) {
                 HStack {
                     Text(L("File"))
                     Spacer()
@@ -38,37 +39,45 @@ struct LiveWPView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Playback"), icon: "play.rectangle")) {
+            Section {
                 Button {
                     run(L("Apply")) { proc in cy_livewp_apply(proc) }
                 } label: {
-                    Label(L("Apply Wallpaper"), systemImage: "play.fill")
+                    if working {
+                        HStack { Label(L("Apply Wallpaper"), systemImage: "play.fill"); Spacer(); ProgressView() }
+                    } else {
+                        Label(L("Apply Wallpaper"), systemImage: "play.fill")
+                    }
                 }
-                .disabled(!mgr.rcready || videoPath.isEmpty)
+                .disabled(working || !mgr.rcready || videoPath.isEmpty)
                 Button {
                     run(L("Pause")) { proc in cy_livewp_pause(proc) }
                 } label: {
                     Label(L("Pause"), systemImage: "pause.fill")
                 }
-                .disabled(!mgr.rcready)
+                .disabled(working || !mgr.rcready)
                 Button {
                     run(L("Resume")) { proc in cy_livewp_resume(proc) }
                 } label: {
                     Label(L("Resume"), systemImage: "play.fill")
                 }
-                .disabled(!mgr.rcready)
+                .disabled(working || !mgr.rcready)
                 Button {
                     run(L("Repair")) { proc in cy_livewp_repair(proc) }
                 } label: {
                     Label(L("Repair Layers"), systemImage: "wrench.and.screwdriver")
                 }
-                .disabled(!mgr.rcready)
+                .disabled(working || !mgr.rcready)
                 Button(role: .destructive) {
                     run(L("Stop")) { proc in cy_livewp_stop(proc) }
                 } label: {
                     Label(L("Stop / Restore Wallpaper"), systemImage: "stop.fill")
                 }
-                .disabled(!mgr.rcready)
+                .disabled(working || !mgr.rcready)
+            } header: {
+                HeaderLabel(text: "Playback", icon: "play.rectangle")
+            } footer: {
+                Text(L("Attaches a looping video layer in SpringBoard memory. Respring or reboot clears it; use Saved Tweaks to re-apply."))
             }
 
             CyanideStatusLogBox()
@@ -88,8 +97,7 @@ struct LiveWPView: View {
                 do {
                     try FileManager.default.copyItem(at: url, to: dest)
                     videoPath = dest.path
-                    enabled = true
-                    status = L("Video imported.")
+                    status = L("Video imported. Tap Apply Wallpaper to activate.")
                     mgr.logmsg("[LiveWP] imported \(dest.path)")
                 } catch {
                     status = error.localizedDescription
@@ -101,14 +109,21 @@ struct LiveWPView: View {
     }
 
     private func run(_ label: String, _ work: @escaping (UnsafeMutableRawPointer) -> Bool) {
+        guard !working else { return }
         guard let proc = cyProcPtr(mgr) else {
             status = L("RemoteCall on SpringBoard is not ready.")
             return
         }
+        working = true
         status = L("Working…")
         DispatchQueue.global(qos: .userInitiated).async {
             let ok = work(proc)
             DispatchQueue.main.async {
+                working = false
+                if ok {
+                    if label == L("Apply") { enabled = true }
+                    if label == L("Stop") { enabled = false }
+                }
                 status = ok ? LF("%@ succeeded.", label) : LF("%@ failed. Check the log.", label)
                 mgr.logmsg("[LiveWP] \(label) ok=\(ok)")
             }

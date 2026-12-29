@@ -124,7 +124,7 @@ final class InstallerQueue: ObservableObject {
                         QuickLoaderRuntime.shared.stop()
                     }
                 }
-            } else if key == "RepoTweaksEnabled" {
+            } else if key == "RepoSourcesEnabled" {
                 DispatchQueue.main.sync {
                     if install {
                         RepoTweaksStore.shared.runEnabledTweaks()

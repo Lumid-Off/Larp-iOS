@@ -158,6 +158,7 @@ struct ShowHiddenIconsView: View {
 
         if result.ok {
             isEnabled = enabled
+            TweakProfileStore.shared.update { $0.showHiddenIconsEnabled = enabled }
             status = enabled
                 ? "SBIconVisibility enabled. If there is no visible effect, you may need to rebuild SpringBoard's Application State DB, then reboot the device."
                 : "SBIconVisibility preference removed. If there is no visible effect, rebuild SpringBoard's Application State DB, then reboot the device."

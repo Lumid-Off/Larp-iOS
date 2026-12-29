@@ -14,7 +14,7 @@ struct SilentAutomationsView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "bell.slash")) {
+            Section(header: HeaderLabel(text: "Status", icon: "bell.slash")) {
                 HStack {
                     Text(L("Shortcuts notification setting"))
                     Spacer()
@@ -24,7 +24,7 @@ struct SilentAutomationsView: View {
                     Text(status).font(.caption).foregroundColor(.secondary)
                 }
             }
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     run(L("Hide"), hide: true)
                 } label: {
@@ -37,8 +37,11 @@ struct SilentAutomationsView: View {
                     Label(L("Show Shortcuts Notifications"), systemImage: "bell.fill")
                 }
                 .disabled(working || !mgr.rcready)
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Writes Shortcuts' notification authorization through SpringBoard's bulletin server. Automations still run; only the banner is hidden."))
             }
-            Section(footer: Text(L("Writes Shortcuts' notification authorization through SpringBoard's bulletin server. Automations still run; only the banner is hidden."))) { EmptyView() }
             CyanideStatusLogBox()
         }
         .navigationTitle("Silent Automations")
@@ -75,6 +78,9 @@ struct SilentAutomationsView: View {
             DispatchQueue.main.async {
                 working = false
                 authStatus = now
+                if result == 0 {
+                    TweakProfileStore.shared.update { $0.silentAutomationsEnabled = hide }
+                }
                 status = result == 0 ? LF("%@ saved.", label) : (result == 1 ? L("Sent; not yet saved.") : L("Failed or unsupported."))
                 mgr.logmsg("[SilentAutomations] \(label) result=\(result) auth=\(now)")
             }

@@ -19,9 +19,8 @@ struct LiquidGlassView: View {
     @State private var dumbassToggleThatMakesTheViewUpdate: Bool = false
     
     var body: some View {
-        NavigationStack {
-            List {
-                Section(header: HeaderLabel(text: "Applying", icon: "checkmark")) {
+        List {
+            Section(header: HeaderLabel(text: "Applying", icon: "checkmark")) {
                     Button("Apply Tweaks", action: { applyLiquidGlass() })
                     Button("Reset Tweaks", action: { restoreLiquidGlass() })
                 }
@@ -69,10 +68,9 @@ struct LiquidGlassView: View {
                     Toggle("Disable Glass on Lock Screen", isOn: gpKeyBinding("SBDisallowGlassLockScreen"))
                 }
             }
-            .navigationTitle("Liquid Glass")
-            .onAppear {
-                loadGPData()
-            }
+        .navigationTitle("Liquid Glass")
+        .onAppear {
+            loadGPData()
         }
     }
     
@@ -154,6 +152,17 @@ struct LiquidGlassView: View {
             if result.ok {
                 PreferenceStore.shared.flushPreferencesDaemon(for: .globalPreferences)
                 lara_flush_cfprefsd()
+                var activeKeys: [String: Bool] = [:]
+                for key in TweakProfileStore.allLiquidGlassKeys {
+                    if let val = gpCurrentDict[key] as? Bool {
+                        if key == "SolariumAllowHDR" {
+                            if !val { activeKeys[key] = false }
+                        } else if val {
+                            activeKeys[key] = true
+                        }
+                    }
+                }
+                TweakProfileStore.shared.update { $0.liquidGlassKeys = activeKeys }
                 if offerRespring {
                     Alertinator.shared.alert(title: title, body: body, actionLabel: "Respring", action: { mgr.respring() })
                 } else {
@@ -184,6 +193,7 @@ struct LiquidGlassView: View {
                 PreferenceStore.shared.flushPreferencesDaemon(for: .globalPreferences)
                 lara_flush_cfprefsd()
                 gpCurrentDict = restored
+                TweakProfileStore.shared.update { $0.liquidGlassKeys = [:] }
                 Alertinator.shared.alert(title: "Restored Liquid Glass Tweaks!", body: "Respring to see changes.", actionLabel: "Respring", action: { mgr.respring() })
             } else {
                 throw "No Global Prefs file found!"

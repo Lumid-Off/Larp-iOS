@@ -80,6 +80,7 @@ struct HomeLayoutExtrasView: View {
                                        dockLeft, dockRight, homeScale / 100.0, dockScale / 100.0)
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.homeLayoutExtrasEnabled = true } }
             status = ok ? L("Layout applied. On iOS 26+ the transform may reset after rotation or a page swipe.")
                         : L("Layout apply failed. Check the log.")
         }
@@ -92,6 +93,7 @@ struct HomeLayoutExtrasView: View {
             ch_layout_restore_in_session()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.homeLayoutExtrasEnabled = false } }
             status = ok ? L("Stock layout restored.") : L("Restore failed. Check the log.")
         }
     }

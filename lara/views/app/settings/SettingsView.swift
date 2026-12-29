@@ -29,6 +29,7 @@ enum logsdisplaymode: String, CaseIterable {
 
 struct SettingsView: View {
     @EnvironmentObject var mgr: laramgr
+    @Environment(\.dismiss) private var dismiss
     
     @AppStorage("selectedMethod") private var selectedMethod: method = .hybrid
     @AppStorage("keepAlive") private var keepAlive: Bool = false
@@ -42,7 +43,6 @@ struct SettingsView: View {
     @State private var stashingKRWNow: Bool = false
     @State private var refreshingProfile: Bool = false
     
-    @AppStorage("logsdisplaymode") private var selectedlogdisplaymode: logsdisplaymode = .toolbar
     @AppStorage("loggerNoBS") private var loggerNoBS: Bool = true
     
     @AppStorage("showFMInTabs") private var showFMInTabs: Bool = true
@@ -159,6 +159,7 @@ struct SettingsView: View {
                             }) {
                                 Image(systemName: "info.circle")
                             }
+                            .accessibilityLabel(Text(L("Kernelcache Help")))
                         }) {
                             Button(L("Import Kernelcache"), action: {
                                 guard !importingkcache else { return }
@@ -168,7 +169,7 @@ struct SettingsView: View {
                         }
                     } else {
                         Button(L("Remove Kernelcache"), action: {
-                            Alertinator.shared.alert(title: "Clear Kernelcache Data?", body: "This will delete all kernelcache data and remove saved offsets. You will have to refetch the data to use lara again.", actionLabel: "Confirm", action: {
+                            Alertinator.shared.alert(title: "Clear Kernelcache Data?", body: "This will delete all kernelcache data and remove saved offsets. You will have to refetch the data to use Larp again.", actionLabel: "Confirm", action: {
                                 clearKcacheData()
                             })
                         })
@@ -178,7 +179,7 @@ struct SettingsView: View {
                     HeaderLabel(text: "Kernelcache", icon: "cpu")
                 } footer: {
                     if (!mgr.hasOffsets && (!mgr.dsready || (!mgr.vfsready && !mgr.sbxready))) {
-                        Text("NOTE: You will have to click \"Run Exploit\" before you can fetch kernelcache.\n\nDeleting and refetching kernelcache may fix some issues. Try doing this before opening a GitHub issue or asking for support in our [Discord](https://discord.gg/gw8PcRF3Jr) server.")
+                        Text("NOTE: You will have to click \"Start\" before you can fetch kernelcache.\n\nDeleting and refetching kernelcache may fix some issues. Try doing this before opening a GitHub issue or asking for support in our [Discord](https://discord.gg/gw8PcRF3Jr) server.")
                     } else {
                         Text("Deleting and refetching kernelcache may fix some issues. Try doing this before opening a GitHub issue or asking for support in our [Discord](https://discord.gg/gw8PcRF3Jr) server.")
                     }
@@ -187,7 +188,7 @@ struct SettingsView: View {
                 // tips
                 if showkcachetips {
                     Section {
-                        VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text("How to obtain a kernelcache (macOS)")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundColor(.primary)
@@ -230,6 +231,10 @@ struct SettingsView: View {
                             }
                         }
                 }
+
+                Section(header: HeaderLabel(text: "Logs", icon: "terminal"), footer: Text("Compact Logs renders log entries as one selectable block for faster scrolling and copying.")) {
+                    Toggle(L("Compact Logs"), isOn: $loggerNoBS)
+                }
                 
                 Section(header: HeaderLabel(text: "File Manager", icon: "folder"), footer: Text("Display Mode lets you change the way app folders get displayed in the file manager.")) {
                     Picker(L("Display Mode"), selection: $selectedFMAppsDisplayMode) {
@@ -255,7 +260,7 @@ struct SettingsView: View {
                         }
                     if isIOS16() {
                         Toggle(L("Keep SpringBoard RemoteCall alive in background"), isOn: $keepSpringBoardRemoteCallAliveIOS16)
-                        Text("Warning: If Lara exits while RemoteCall is active, SpringBoard may respring.")
+                        Text("Warning: If Larp exits while RemoteCall is active, SpringBoard may respring.")
                             .font(.footnote.weight(.semibold))
                             .foregroundColor(.red)
 
@@ -295,6 +300,11 @@ struct SettingsView: View {
                 #endif
             }
             .navigationTitle(L("Settings"))
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Done")) { dismiss() }
+                }
+            }
             .fileImporter(isPresented: $showkcacheimport, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):

@@ -29,6 +29,9 @@ struct SizeAnalyzerView: View {
                 TextField("/path/to/folder", text: $root)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .onSubmit {
+                        if mgr.sbxready && !scanning && !root.isEmpty { scan() }
+                    }
                 Button {
                     scan()
                 } label: {
@@ -61,7 +64,10 @@ struct SizeAnalyzerView: View {
             }
 
             Section {
-                if entries.isEmpty && !scanning {
+                if !mgr.sbxready {
+                    Text(L("Sandbox escape is not ready. Run Prepare on the Home tab first."))
+                        .foregroundColor(.secondary)
+                } else if entries.isEmpty && !scanning {
                     Text("No entries.")
                         .foregroundColor(.secondary)
                 } else {
@@ -85,16 +91,18 @@ struct SizeAnalyzerView: View {
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
                                 }
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        RoundedRectangle(cornerRadius: 3)
-                                            .fill(Color.secondary.opacity(0.15))
-                                        RoundedRectangle(cornerRadius: 3)
-                                            .fill(Color.accentColor.opacity(0.65))
-                                            .frame(width: max(2, geo.size.width * CGFloat(fraction)))
+                                if entry.bytes > 0 {
+                                    GeometryReader { geo in
+                                        ZStack(alignment: .leading) {
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .fill(Color.secondary.opacity(0.15))
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .fill(Color.accentColor.opacity(0.65))
+                                                .frame(width: max(2, geo.size.width * CGFloat(fraction)))
+                                        }
                                     }
+                                    .frame(height: 5)
                                 }
-                                .frame(height: 5)
                             }
                         }
                         .buttonStyle(.plain)
@@ -106,6 +114,9 @@ struct SizeAnalyzerView: View {
             }
         }
         .navigationTitle("Size Analyzer")
+        .onChange(of: mgr.sbxready) { ready in
+            if ready && entries.isEmpty { scan() }
+        }
         .onAppear {
             if mgr.sbxready && entries.isEmpty { scan() }
         }

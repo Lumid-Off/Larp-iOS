@@ -180,9 +180,8 @@ struct PasscodeView: View {
     ]
     
     var body: some View {
-        NavigationStack {
-            Form {
-                Section(header: Text("Import Theme")) {
+        Form {
+            Section(header: HeaderLabel(text: "Import Theme", icon: "square.and.arrow.down")) {
                     NavigationLink("Explore") {
                         PasscodeExploreView(mgr: mgr) { url in
                             importPassthmFile(url: url)
@@ -202,7 +201,7 @@ struct PasscodeView: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0)], spacing: 0) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                         ForEach(Array(passcodeKeyLayout.enumerated()), id: \.offset) { _, keyId in
                             if let keyId,
                                let key = passcodeKeyMap[keyId] {
@@ -217,7 +216,7 @@ struct PasscodeView: View {
                     }
                 }
                 
-                Section(header: Text("Apply")) {
+                Section(header: HeaderLabel(text: "Apply", icon: "checkmark.circle")) {
                     Button("Apply Passcode Theme") {
                         applyTheme()
                     }
@@ -229,7 +228,7 @@ struct PasscodeView: View {
                     }
                 }
                 
-                Section(header: Text("Danger Zone")) {
+                Section(header: HeaderLabel(text: "Danger Zone", icon: "exclamationmark.triangle")) {
                     Button("Clear All Keys", role: .destructive) {
                         selectedKeys.removeAll()
                     }
@@ -243,13 +242,12 @@ struct PasscodeView: View {
             .sheet(item: $showImagePicker) { keyId in
                 ImagePicker(imageData: $selectedKeys[keyId])
             }
-            .fileImporter(
-                isPresented: $showFilePicker,
-                allowedContentTypes: [UTType(filenameExtension: "passthm") ?? .zip, .zip],
-                allowsMultipleSelection: false
-            ) { result in
-                handleFileImport(result)
-            }
+        .fileImporter(
+            isPresented: $showFilePicker,
+            allowedContentTypes: [UTType(filenameExtension: "passthm") ?? .zip, .zip],
+            allowsMultipleSelection: false
+        ) { result in
+            handleFileImport(result)
         }
         .task {
             if let url = initialImportURL {
@@ -587,10 +585,20 @@ struct PasscodeKeyButton: View {
                                 width: geo.size.width,
                                 height: geo.size.width
                             )
-                            .clipped()
+                            .clipShape(Circle())
                     } else {
-                        Rectangle()
-                            .fill(Color.gray.opacity(0.2))
+                        Circle()
+                            .fill(Color(.secondarySystemFill))
+                            .overlay(
+                                VStack(spacing: 2) {
+                                    Text(key.id)
+                                        .font(.title2.weight(.medium))
+                                        .foregroundColor(.primary)
+                                    Text(L("Tap"))
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            )
                     }
                 }
                 .frame(
@@ -610,6 +618,7 @@ extension String: @retroactive Identifiable {
 
 struct ImagePicker: UIViewControllerRepresentable {
     @Binding var imageData: Data?
+    var targetHeight: CGFloat? = 202
     @Environment(\.dismiss) var dismiss
 
     func makeUIViewController(
@@ -652,11 +661,13 @@ struct ImagePicker: UIViewControllerRepresentable {
                 [weak self] object, error in
                 guard let image = object as? UIImage else { return }
                 guard let self else { return }
-                let resized = self.resizeImage(
-                    image,
-                    targetHeight: 202
-                )
-                if let pngData = resized.pngData() {
+                let output: UIImage
+                if let targetHeight = self.parent.targetHeight {
+                    output = self.resizeImage(image, targetHeight: targetHeight)
+                } else {
+                    output = image
+                }
+                if let pngData = output.pngData() {
                     DispatchQueue.main.async {
                         self.parent.imageData = pngData
                     }

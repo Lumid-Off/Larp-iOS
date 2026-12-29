@@ -22,7 +22,7 @@ struct StatBarView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Status"), icon: "battery.75")) {
+            Section(header: HeaderLabel(text: "Status", icon: "battery.75")) {
                 HStack {
                     Text(L("Overlay"))
                     Spacer()
@@ -37,7 +37,7 @@ struct StatBarView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Display"), icon: "slider.horizontal.3")) {
+            Section(header: HeaderLabel(text: "Display", icon: "slider.horizontal.3")) {
                 Toggle(L("Celsius"), isOn: $celsius)
                 Toggle(L("Network Speed"), isOn: $showNet)
                 Toggle(L("CPU Usage"), isOn: $showCPU)
@@ -55,7 +55,7 @@ struct StatBarView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section(header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")) {
                 Button {
                     start()
                 } label: {

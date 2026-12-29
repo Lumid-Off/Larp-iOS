@@ -34,7 +34,7 @@ struct ContentView: View {
     private var kcacheState: ContentView_StepState {
         if mgr.hasOffsets { return .done }
         if !mgr.dsready { return .waiting }
-        return dlingkcache ? .current : .current
+        return .current
     }
 
     /// Step 3 — initialize the system (VFS / sandbox escape).
@@ -67,6 +67,7 @@ struct ContentView: View {
                 StatusSection
                 SetupSection
                 RemoteCallSection
+                SavedTweaksSection(mgr: mgr)
                 ActionsSection
             }
             .navigationTitle("Larp")
@@ -82,6 +83,7 @@ struct ContentView: View {
                 }) {
                     Image(systemName: "gear")
                 }
+                .accessibilityLabel(Text(L("Settings")))
             }
             .sheet(isPresented: $mgr.showLogs) {
                 LogsView(logger: globallogger)
@@ -338,7 +340,7 @@ struct ContentView: View {
                         Image(systemName: "xmark.circle")
                     }
                 }) {
-                    Button(L("Initalize RemoteCall"), action: {
+                    Button(L("Initialize RemoteCall"), action: {
                         mgr.rcinit(process: "SpringBoard", migbypass: false) { success in
                             if success {
                                 mgr.logmsg("rc init succeeded!")
@@ -354,7 +356,7 @@ struct ContentView: View {
                 }
 
                 if mgr.rcready {
-                    Button(L("Destroy Remotecall"), action: {
+                    Button(L("Destroy RemoteCall"), action: {
                         mgr.rcdestroy()
                     })
                 }

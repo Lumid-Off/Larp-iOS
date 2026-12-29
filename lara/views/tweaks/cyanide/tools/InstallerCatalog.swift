@@ -25,7 +25,7 @@ enum InstallerCatalog {
             shortDescription: "Install and run tweaks from HTTPS JSON sources",
             longDescription: "Fetches sanitized HTTPS tweak feeds, caches their scripts and parameters, and runs enabled tweaks in isolated JavaScriptCore contexts. Script execution uses lara's RemoteCall bridge.",
             version: "1.0", author: "Cyanide port", category: "JavaScript Tweaks",
-            symbolName: "tray.and.arrow.down.fill", kind: .toggle, enabledKey: "RepoTweaksEnabled",
+            symbolName: "tray.and.arrow.down.fill", kind: .toggle, enabledKey: "RepoSourcesEnabled",
             directDestination: .repoTweaks))
 
         out.append(InstallerPackage(
@@ -73,18 +73,6 @@ enum InstallerCatalog {
             symbolName: "list.bullet.indent", kind: .directTool, directDestination: .plistEditor))
 
         out.append(InstallerPackage(
-            id: "lara.hidden", name: "Hidden Settings",
-            shortDescription: "Nugget-style hidden preference toggles",
-            version: "1.0", author: "Cyanide / lara port", category: "Tools",
-            symbolName: "eye.slash.fill", kind: .directTool, directDestination: .hiddenSettings))
-
-        out.append(InstallerPackage(
-            id: "lara.jitcand", name: "JIT Enabler (Enhanced)",
-            shortDescription: "List sideloaded apps whose profile allows get-task-allow",
-            version: "1.0", author: "Cyanide / lara port", category: "Tools",
-            symbolName: "bolt.horizontal.fill", kind: .directTool, directDestination: .jitCandidates))
-
-        out.append(InstallerPackage(
             id: "lara.keepalive", name: "Keep Alive (Enhanced)",
             shortDescription: "Robust silent-audio background keepalive",
             version: "1.0", author: "Cyanide port", category: "Tools",
@@ -92,15 +80,9 @@ enum InstallerCatalog {
 
         out.append(InstallerPackage(
             id: "lara.update", name: "Update Checker",
-            shortDescription: "Check GitHub releases for a newer lara-f2 build",
+            shortDescription: "Check GitHub releases for a newer Larp build",
             version: "1.0", author: "Cyanide port", category: "Tools",
             symbolName: "arrow.triangle.2.circlepath", kind: .directTool, directDestination: .updateChecker))
-
-        out.append(InstallerPackage(
-            id: "lara.apppicker", name: "App Picker",
-            shortDescription: "Browse and select installed apps by bundle ID",
-            version: "1.0", author: "Cyanide port", category: "Tools",
-            symbolName: "square.grid.2x2", kind: .directTool, directDestination: .appPicker))
 
         out.append(InstallerPackage(
             id: "lara.favorites", name: "File Browser Favorites",

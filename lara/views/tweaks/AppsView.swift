@@ -1,5 +1,5 @@
 //
-//  FontPicker.swift
+//  AppsView.swift
 //  lara
 //
 //  Created by ruter on 27.03.26.
@@ -19,7 +19,7 @@ struct scannedapp: Identifiable, Hashable {
 
 struct AppsView: View {
     @EnvironmentObject private var mgr: laramgr
-    @AppStorage("selectedmethod") private var selectedmethod: method = .vfs
+    @AppStorage("selectedMethod") private var selectedmethod: method = .vfs
     
     @State private var scannedapps: [scannedapp] = []
     @State private var iconcache: [String: UIImage] = [:]
@@ -245,10 +245,11 @@ struct AppsView: View {
                                     .frame(width: 40, height: 40)
                                     .clipShape(RoundedRectangle(cornerRadius: 9))
                             } else {
-                                Image("unknown")
-                                    .resizable()
+                                Image(systemName: "app.dashed")
+                                    .font(.title3)
+                                    .foregroundColor(.secondary)
                                     .frame(width: 40, height: 40)
-                                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
                             }
 
                             VStack(alignment: .leading) {
@@ -270,7 +271,7 @@ struct AppsView: View {
                     }
                 }
             } header: {
-                Text("Sideloaded Apps")
+                HeaderLabel(text: "Sideloaded Apps", icon: "app.badge")
             }
 
             Section {
@@ -280,6 +281,7 @@ struct AppsView: View {
                 } label: {
                     Text("Bypass 3 App Limit")
                 }
+                .disabled(!mgr.sbxready)
             } footer: {
                 Text("Needs to be reapplied everytime you sideload a new app.")
             }

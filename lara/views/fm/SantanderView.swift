@@ -10,14 +10,17 @@ import Combine
 
 struct SantanderView: View {
     let startpath: String
+    var showDismiss: Bool = false
 
-    @AppStorage("selectedmethod") private var selectedmethod: method = .hybrid
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("selectedMethod") private var selectedmethod: method = .hybrid
     @ObservedObject private var mgr = laramgr.shared
     
     @State private var showsecret: Bool = false
 
-    init(startPath: String = "/") {
+    init(startPath: String = "/", showDismiss: Bool = false) {
         self.startpath = startPath.isEmpty ? "/" : startPath
+        self.showDismiss = showDismiss
     }
 
     private var readsbx: Bool {
@@ -42,17 +45,28 @@ struct SantanderView: View {
     var body: some View {
         Group {
             if ready {
-                santanderroot(startpath: startpath, readsbx: readsbx, writevfs: writevfs)
+                santanderroot(startpath: startpath, readsbx: readsbx, writevfs: writevfs, showDismiss: showDismiss)
             } else {
                 NavigationStack {
-                    VStack {
+                    VStack(spacing: 12) {
                         Image(systemName: "externaldrive.trianglebadge.exclamationmark")
-                            .imageScale(.large)
-                        Text("File Manager Not Ready!")
-                        Text("Go back to the homepage, click Run Exploit, and then click Initialize System.")
+                            .font(.largeTitle)
+                            .foregroundColor(.orange)
+                        Text(L("File Manager Not Ready"))
+                            .font(.headline)
+                        Text(L("Go back to the Home tab, tap Start, and then tap Prepare."))
                             .multilineTextAlignment(.center)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                    }
+                    .padding(24)
+                    .navigationTitle(L("Files"))
+                    .toolbar {
+                        if showDismiss {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(L("Done")) { dismiss() }
+                            }
+                        }
                     }
                 }
             }
@@ -63,12 +77,15 @@ struct SantanderView: View {
 private struct santanderroot: View {
     let readsbx: Bool
     let writevfs: Bool
+    let showDismiss: Bool
 
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var nav: santandernav
 
-    init(startpath: String, readsbx: Bool, writevfs: Bool) {
+    init(startpath: String, readsbx: Bool, writevfs: Bool, showDismiss: Bool) {
         self.readsbx = readsbx
         self.writevfs = writevfs
+        self.showDismiss = showDismiss
         _nav = StateObject(wrappedValue: santandernav(root: santanderitem(path: startpath, isdir: true)))
     }
 
@@ -76,6 +93,13 @@ private struct santanderroot: View {
         NavigationStack(path: $nav.stack) {
             santanderdirview(item: nav.root, readsbx: readsbx, writevfs: writevfs)
                 .environmentObject(nav)
+                .toolbar {
+                    if showDismiss {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(L("Done")) { dismiss() }
+                        }
+                    }
+                }
                 .navigationDestination(for: santanderitem.self) { item in
                     if item.isdir {
                         santanderdirview(item: item, readsbx: readsbx, writevfs: writevfs)

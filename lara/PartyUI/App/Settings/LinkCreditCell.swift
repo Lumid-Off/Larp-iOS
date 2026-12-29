@@ -67,8 +67,10 @@ public struct LinkCreditIcon: View {
                     .clipShape(Circle())
                     .glassEffect(.regular, in: Circle())
             } placeholder: {
-                ProgressView()
+                Image(systemName: "person.fill")
+                    .foregroundColor(.secondary)
                     .frame(width: 40, height: 40)
+                    .background(Color(.secondarySystemFill), in: Circle())
             }
         } else {
             AsyncImage(url: URL(string: url)) { image in
@@ -83,8 +85,10 @@ public struct LinkCreditIcon: View {
                             .stroke(Color.primary.opacity(0.2), lineWidth: 1)
                     }
             } placeholder: {
-                ProgressView()
+                Image(systemName: "person.fill")
+                    .foregroundColor(.secondary)
                     .frame(width: 40, height: 40)
+                    .background(Color(.secondarySystemFill), in: Circle())
             }
         }
     }

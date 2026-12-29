@@ -186,6 +186,8 @@ struct QuickLoaderView: View {
                             Button("Save") {
                                 rawScript = editorText
                                 if scriptName.isEmpty { scriptName = "local.js" }
+                                QuickLoaderStore.scriptName = scriptName
+                                QuickLoaderStore.rawScript = rawScript
                                 parseParams()
                                 showEditor = false
                             }

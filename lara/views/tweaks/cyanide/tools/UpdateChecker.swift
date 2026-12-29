@@ -11,8 +11,8 @@ import Combine
 
 final class UpdateCheckerLogic: ObservableObject {
     static let shared = UpdateCheckerLogic()
-    static let releasesAPI = "https://api.github.com/repos/Ping-2o/lara-f2/releases/latest"
-    static let releasesPage = "https://github.com/Ping-2o/lara-f2/releases"
+    static let releasesAPI = "https://api.github.com/repos/Lumid-Off/Larp-iOS/releases/latest"
+    static let releasesPage = "https://github.com/Lumid-Off/Larp-iOS/releases"
     static let skippedVersionKey = "lara.update.skippedVersion"
     static let snoozeUntilKey = "lara.update.snoozeUntil"
     static let lastCheckAtKey = "lara.update.lastCheckAt"
@@ -77,7 +77,7 @@ final class UpdateCheckerLogic: ObservableObject {
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("lara-f2", forHTTPHeaderField: "User-Agent")
+        req.setValue("Larp", forHTTPHeaderField: "User-Agent")
         let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -111,18 +111,22 @@ final class UpdateCheckerLogic: ObservableObject {
                     self.markAutoCheckTimestamp()
                     return
                 }
-                self.updateAvailable = true
-                self.status = "Update available: v\(latest) (current v\(current))."
                 if !manual {
                     if d.string(forKey: Self.skippedVersionKey) == latest {
+                        self.updateAvailable = false
+                        self.status = "Skipped v\(latest)."
                         self.markAutoCheckTimestamp()
                         return
                     }
                     if let until = d.object(forKey: Self.snoozeUntilKey) as? Date, until > Date() {
+                        self.updateAvailable = false
+                        self.status = "Update reminder snoozed."
                         self.markAutoCheckTimestamp()
                         return
                     }
                 }
+                self.updateAvailable = true
+                self.status = "Update available: v\(latest) (current v\(current))."
                 self.markAutoCheckTimestamp()
             }
         }
@@ -137,12 +141,14 @@ final class UpdateCheckerLogic: ObservableObject {
     func skipLatest() {
         if let v = latestVersion {
             UserDefaults.standard.set(v, forKey: Self.skippedVersionKey)
+            updateAvailable = false
             status = "Skipped v\(v)."
         }
     }
 
     func snoozeLatest() {
         UserDefaults.standard.set(Date().addingTimeInterval(Self.snoozeDuration), forKey: Self.snoozeUntilKey)
+        updateAvailable = false
         status = "Reminded in 24 hours."
     }
 }

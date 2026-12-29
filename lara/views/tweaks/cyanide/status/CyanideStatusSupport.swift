@@ -172,12 +172,19 @@ func cyanideStatusFooter(_ text: String) -> some View {
 
 struct CyanideStatusLogBox: View {
     @ObservedObject var logger = globallogger
+    @State private var expanded = false
 
     var body: some View {
-        Section(header: HeaderLabel(text: "Log", icon: "terminal")) {
-            Text(logger.logs.last ?? L("No logs yet"))
-                .font(.system(size: 12, design: .monospaced))
-                .lineLimit(6)
+        Section {
+            DisclosureGroup(isExpanded: $expanded) {
+                Text(logger.logs.last ?? L("No logs yet"))
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(6)
+                    .textSelection(.enabled)
+            } label: {
+                HeaderLabel(text: "Last Log", icon: "terminal")
+            }
         }
     }
 }

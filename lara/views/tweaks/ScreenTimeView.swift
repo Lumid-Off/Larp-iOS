@@ -49,7 +49,9 @@ struct ScreenTimeView: View {
 
             Section(
                 header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver"),
-                footer: Text("Kills selected daemons, removes Screen Time preferences, and marks them as disabled in launchd's disabled.plist. A reboot is required for changes to take effect.")
+                footer: Text((mgr.vfsready && mgr.sbxready)
+                    ? "Kills selected daemons, removes Screen Time preferences, and marks them as disabled in launchd's disabled.plist. A reboot is required for changes to take effect."
+                    : "Needs both VFS and SBX initialized on the Home tab.")
             ) {
                 Button {
                     applyDisable()
@@ -64,7 +66,7 @@ struct ScreenTimeView: View {
                         Text("Disable Screen Time")
                     }
                 }
-                .disabled(isWorking || screenTimeDisabled)
+                .disabled(!(mgr.vfsready && mgr.sbxready) || isWorking || screenTimeDisabled)
 
                 Button {
                     applyEnable()
@@ -79,7 +81,7 @@ struct ScreenTimeView: View {
                         Text("Enable Screen Time")
                     }
                 }
-                .disabled(isWorking || !screenTimeDisabled)
+                .disabled(!(mgr.vfsready && mgr.sbxready) || isWorking || !screenTimeDisabled)
             }
         }
         .navigationTitle("Screen Time")
@@ -88,7 +90,7 @@ struct ScreenTimeView: View {
                 syncStateFromPlist()
             }
         }
-        .alert("Result", isPresented: .constant(lastResult != nil)) {
+        .alert("Result", isPresented: Binding(get: { lastResult != nil }, set: { if !$0 { lastResult = nil } })) {
             Button("OK") { lastResult = nil }
         } message: {
             Text(L(lastResult ?? ""))

@@ -36,6 +36,7 @@ struct ZeroBacklightFadeView: View {
             ch_zero_backlight_fade()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.zeroBacklightFade = true } }
             status = ok ? L("Backlight fade zeroed.")
                         : L("Zero Backlight Fade failed. Check the log.")
         }
@@ -44,11 +45,12 @@ struct ZeroBacklightFadeView: View {
     private func undo() {
         running = true
         CyanideHomeRuntime.runSpringBoard(mgr, name: "Undo Zero Backlight Fade") {
-            _ = ch_tweak_undo_i(4)
-            return true
-        } completion: { _ in
+            ch_tweak_undo_i(4)
+        } completion: { ok in
             running = false
-            status = L("Undo completed.")
+            if ok { TweakProfileStore.shared.update { $0.zeroBacklightFade = false } }
+            status = ok ? L("Undo completed.")
+                        : L("No saved undo state in this SpringBoard session. Respring to restore stock.")
         }
     }
 }

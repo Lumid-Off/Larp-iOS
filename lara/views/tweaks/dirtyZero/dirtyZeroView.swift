@@ -17,9 +17,8 @@ struct dirtyZeroView: View {
     }
     
     var body: some View {
-        NavigationStack {
-            List {
-                Section(header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver"), footer: Text("All tweaks are done in memory, so if something goes wrong, please reboot your device. Made with love by [jailbreak.party](https://jailbreak.party). This section of tweaks is also available as a [seperate app!](https://github.com/jailbreakdotparty/dirtyZero)")) {
+        List {
+            Section(header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver"), footer: Text("All tweaks are done in memory, so if something goes wrong, please reboot your device. Made with love by [jailbreak.party](https://jailbreak.party). This section of tweaks is also available as a [seperate app!](https://github.com/jailbreakdotparty/dirtyZero)")) {
                     Button("Apply Tweaks", action: {
                         applyTweaks()
                     })
@@ -29,10 +28,9 @@ struct dirtyZeroView: View {
                     Toggle("Enable Risky Tweaks", isOn: $enableRiskyTweaks)
                 }
                 
-                ListedTweaksSection
-            }
-            .navigationTitle("dirtyZero")
+            ListedTweaksSection
         }
+        .navigationTitle("dirtyZero")
     }
     
     private var ListedTweaksSection: some View {

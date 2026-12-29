@@ -31,7 +31,7 @@ struct FontPatcherView: View {
 
     var body: some View {
         List {
-            Section(header: HeaderLabel(text: L("Target"), icon: "textformat")) {
+            Section(header: HeaderLabel(text: "Target", icon: "textformat")) {
                 Picker(L("Target"), selection: $targetIndex) {
                     ForEach(targets.indices, id: \.self) { i in
                         Text(L(targets[i].name)).tag(i)
@@ -45,7 +45,7 @@ struct FontPatcherView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Fonts"), icon: "textformat.alt")) {
+            Section(header: HeaderLabel(text: "Fonts", icon: "textformat.alt")) {
                 if fonts.isEmpty {
                     Text(L("Import a .ttf, .otf or .ttc font.")).foregroundColor(.secondary)
                 }
@@ -69,7 +69,7 @@ struct FontPatcherView: View {
                 }
             }
 
-            Section(header: HeaderLabel(text: L("Actions"), icon: "wrench.and.screwdriver")) {
+            Section {
                 Button {
                     apply()
                 } label: {
@@ -89,10 +89,10 @@ struct FontPatcherView: View {
                 if !status.isEmpty {
                     Text(status).font(.caption).foregroundColor(.secondary)
                 }
-            }
-
-            Section(footer: Text(L("Adapts a normal font to the system font's weight axes (and each Lock Screen clock face for the collection) before overwriting. The original is backed up in Documents/Fonts/Originals. Respring to apply."))) {
-                EmptyView()
+            } header: {
+                HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")
+            } footer: {
+                Text(L("Adapts a normal font to the system font's weight axes (and each Lock Screen clock face for the collection) before overwriting. The original is backed up in Documents/Fonts/Originals. Respring to apply."))
             }
 
             CyanideStatusLogBox()
@@ -176,8 +176,15 @@ struct FontPatcherView: View {
                 DispatchQueue.main.async { working = false; status = L("Could not read patched font.") }
                 return
             }
-            let original = readFile(target.path)
-            if let original, patched.count > original.count {
+            guard let original = readFile(target.path), !original.isEmpty else {
+                try? fm.removeItem(atPath: outPath)
+                DispatchQueue.main.async {
+                    working = false
+                    status = L("Could not read the target system font for backup/size check.")
+                }
+                return
+            }
+            if patched.count > original.count {
                 try? fm.removeItem(atPath: outPath)
                 DispatchQueue.main.async {
                     working = false
@@ -187,7 +194,7 @@ struct FontPatcherView: View {
             }
             try? fm.createDirectory(at: originalsDir, withIntermediateDirectories: true)
             let backup = originalsDir.appendingPathComponent((target.path as NSString).lastPathComponent)
-            if !fm.fileExists(atPath: backup.path), let original {
+            if !fm.fileExists(atPath: backup.path) {
                 try? original.write(to: backup, options: .atomic)
             }
             let res = laramgr.shared.lara_overwritefile(target: target.path, data: patched)
@@ -202,9 +209,10 @@ struct FontPatcherView: View {
                 working = false
                 if ok {
                     lara_flush_font_caches()
+                    TweakProfileStore.shared.update { $0.appliedFonts[target.path] = font.path }
                     status = LF("Applied: %@", note)
                 } else {
-                    status = L("Overwrite failed: \(res.message)")
+                    status = LF("Overwrite failed: %@", res.message)
                 }
                 mgr.logmsg("[FontPatcher] target=\(target.name) ok=\(ok) note=\(note)")
             }
@@ -224,7 +232,10 @@ struct FontPatcherView: View {
             if res.ok { lara_flush_font_caches() }
             DispatchQueue.main.async {
                 working = false
-                status = res.ok ? L("Original font restored. Respring to apply.") : L("Restore failed: \(res.message)")
+                if res.ok {
+                    TweakProfileStore.shared.update { $0.appliedFonts.removeValue(forKey: target.path) }
+                }
+                status = res.ok ? L("Original font restored. Respring to apply.") : LF("Restore failed: %@", res.message)
                 mgr.logmsg("[FontPatcher] restore ok=\(res.ok)")
             }
         }

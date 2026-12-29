@@ -36,6 +36,7 @@ struct ZeroWakeAnimationView: View {
             ch_zero_wake_animation()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.zeroWakeAnimation = true } }
             status = ok ? L("Wake animation zeroed.")
                         : L("Zero Wake Animation failed. Check the log.")
         }
@@ -44,11 +45,12 @@ struct ZeroWakeAnimationView: View {
     private func undo() {
         running = true
         CyanideHomeRuntime.runSpringBoard(mgr, name: "Undo Zero Wake Animation") {
-            _ = ch_tweak_undo_i(3)
-            return true
-        } completion: { _ in
+            ch_tweak_undo_i(3)
+        } completion: { ok in
             running = false
-            status = L("Undo completed.")
+            if ok { TweakProfileStore.shared.update { $0.zeroWakeAnimation = false } }
+            status = ok ? L("Undo completed.")
+                        : L("No saved undo state in this SpringBoard session. Respring to restore stock.")
         }
     }
 }

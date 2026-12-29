@@ -114,7 +114,7 @@ struct DaemonManagerView: View {
         } message: {
             Text(saveConfirmationMessage())
         }
-        .alert("Daemon Manager", isPresented: .constant(resultMessage != nil)) {
+        .alert("Daemon Manager", isPresented: Binding(get: { resultMessage != nil }, set: { if !$0 { resultMessage = nil } })) {
             Button("OK") { resultMessage = nil }
         } message: {
             Text(L(resultMessage ?? ""))
@@ -220,7 +220,7 @@ struct DaemonGroupView: View {
                             .font(.caption2)
                         }
                     }
-                    .disabled(!model.snapshotValid || model.busy || !allowed)
+                    .disabled(!model.snapshotValid || model.busy || (!allowed && !staged))
                 }
             } header: {
                 HeaderLabel(text: group.title, icon: group.symbol)

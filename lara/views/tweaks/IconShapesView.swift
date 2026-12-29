@@ -2,6 +2,7 @@ import SwiftUI
 
 struct IconShapesView: View {
     @ObservedObject var mgr: laramgr
+    @ObservedObject private var profileStore = TweakProfileStore.shared
     @AppStorage("iconShapeSelection") private var shape = 0
     @State private var running = false
     @State private var status = ""
@@ -20,6 +21,15 @@ struct IconShapesView: View {
                             if shape == option { Image(systemName: "checkmark") }
                         }
                     }
+                }
+                if profileStore.profile.iconShapesEnabled {
+                    HStack {
+                        Text(L("Saved in profile"))
+                        Spacer()
+                        Text(["Circle", "Heart", "Triple Drop"][max(0, min(2, shape))])
+                            .foregroundColor(.green)
+                    }
+                    .font(.footnote)
                 }
                 Button("Apply Icon Shape") { apply(enabled: true) }
                     .disabled(!mgr.rcready || running)
@@ -47,6 +57,9 @@ struct IconShapesView: View {
             return result.contains("mask applied") || result == "Original icon shapes restored."
         } completion: { ok in
             running = false
+            if ok {
+                profileStore.update { $0.iconShapesEnabled = enabled }
+            }
             status = ok || result != "Icon shapes: no result." ? result : "Initialize RemoteCall on SpringBoard first."
             mgr.logmsg(result)
         }

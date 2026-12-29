@@ -36,6 +36,7 @@ struct DisableAppLibraryView: View {
             ch_disable_app_library()
         } completion: { ok in
             running = false
+            if ok { TweakProfileStore.shared.update { $0.disableAppLibrary = true } }
             status = ok ? L("App Library disabled for this SpringBoard session.")
                         : L("Disable App Library failed. Check the log.")
         }
@@ -45,11 +46,12 @@ struct DisableAppLibraryView: View {
         running = true
         status = L("Undoing Disable App Library…")
         CyanideHomeRuntime.runSpringBoard(mgr, name: "Undo Disable App Library") {
-            _ = ch_tweak_undo_i(0)
-            return true
-        } completion: { _ in
+            ch_tweak_undo_i(0)
+        } completion: { ok in
             running = false
-            status = L("Undo completed. Respring if the App Library page is still hidden.")
+            if ok { TweakProfileStore.shared.update { $0.disableAppLibrary = false } }
+            status = ok ? L("Undo completed. Respring if the App Library page is still hidden.")
+                        : L("No saved undo state in this SpringBoard session. Respring to restore stock.")
         }
     }
 }

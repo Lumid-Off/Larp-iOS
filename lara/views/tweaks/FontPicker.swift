@@ -148,20 +148,19 @@ struct FontPicker: View {
     private let emojipath = "/System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc"
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    if repostore.repos.isEmpty {
-                        Text("No repos added yet.")
-                            .foregroundColor(.secondary)
-                    }
+        List {
+            Section {
+                if repostore.repos.isEmpty {
+                    Text("No repos added yet.")
+                        .foregroundColor(.secondary)
                 }
+            }
 
                 ForEach(repostore.repos) { repo in
                     Section {
                         if let repodata = repo.data {
                             ForEach(repodata.fonts) { font in
-                                repofontrow(mgr: mgr, repo: repodata, font: font, repostore: repostore)
+                                repofontrow(mgr: mgr, repo: repodata, font: font, repostore: repostore, targetPath: selectedTarget.path)
                             }
                         } else {
                             HStack {
@@ -181,20 +180,6 @@ struct FontPicker: View {
                         Text(repo.data?.name ?? repo.url)
                     }
                 }
-
-                ForEach(repostore.repos) { repo in
-                    if let repodata = repo.data, !repodata.emojis.isEmpty {
-                        Section {
-                            ForEach(repodata.emojis) { emoji in
-                                repoemojirow(mgr: mgr, repo: repodata, emoji: emoji, repostore: repostore, emojipath: emojipath)
-                            }
-                        } header: {
-                            Text("Emojis — \(repodata.name)")
-                        } footer: {
-                            Text(L("Emoji/system-critical font overwrite is disabled for stability (keyboard/emoji crashes)."))
-                        }
-                    }
-                }
 	                
                 Section {
                     Picker("Target Style", selection: $selectedTarget) {
@@ -206,6 +191,9 @@ struct FontPicker: View {
                     .padding(.vertical, 5)
                     Button(role: .destructive) {
                         let result = FontOverwriteSafety.restore(mgr: mgr, target: selectedTarget.path)
+                        if result.ok {
+                            TweakProfileStore.shared.update { $0.appliedFonts.removeValue(forKey: selectedTarget.path) }
+                        }
                         mgr.logmsg("[Fonts] restore target=\(selectedTarget.rawValue) ok=\(result.ok) \(result.message)")
                     } label: {
                         Label(L("Restore Original Font"), systemImage: "arrow.counterclockwise")
@@ -222,7 +210,12 @@ struct FontPicker: View {
                                 }
                                 let url = URL(fileURLWithPath: font.path)
                                 let result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: selectedTarget.path, sourceURL: url)
-                                result.ok ? mgr.logmsg("font changed to \(font.name)") : mgr.logmsg("font overwrite refused: \(result.message)")
+                                if result.ok {
+                                    TweakProfileStore.shared.update { $0.appliedFonts[selectedTarget.path] = font.path }
+                                    mgr.logmsg("font changed to \(font.name)")
+                                } else {
+                                    mgr.logmsg("font overwrite refused: \(result.message)")
+                                }
                             } label: {
                                 Text(font.name)
                                     .font(viewfontfile(path: font.path, size: 17))
@@ -234,7 +227,7 @@ struct FontPicker: View {
                         showimporter = true
                     }
                 } header: {
-                    Text("Settings")
+                    HeaderLabel(text: "Custom Fonts", icon: "textformat")
                 } footer: {
                     Text("Some custom fonts will not work for app icons and other stuff, some will not work at all. If you want them to work, patch your .ttf [here](https://neonmodder123.github.io/lara-font-patcher/).")
                 }
@@ -273,7 +266,6 @@ struct FontPicker: View {
             .sheet(isPresented: $showrepomgr) {
                 FontRepoView(repostore: repostore)
             }
-        }
     }
     
     func importfont(_ url: URL) {
@@ -421,6 +413,7 @@ struct repofontrow: View {
     let repo: fontrepodata
     let font: fontrepofont
     @ObservedObject var repostore: fontrepostore
+    let targetPath: String
 
     var body: some View {
         let localurl = localfonturl(repo: repo, font: font)
@@ -428,8 +421,13 @@ struct repofontrow: View {
 
         Button {
             if iddownloaded, let localurl {
-                let result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: laramgr.fontpath, sourceURL: localurl)
-                result.ok ? mgr.logmsg("font changed to \(font.name)") : mgr.logmsg("font overwrite refused: \(result.message)")
+                let result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: targetPath, sourceURL: localurl)
+                if result.ok {
+                    TweakProfileStore.shared.update { $0.appliedFonts[targetPath] = localurl.path }
+                    mgr.logmsg("font changed to \(font.name)")
+                } else {
+                    mgr.logmsg("font overwrite refused: \(result.message)")
+                }
             } else {
                 Task {
                     await repostore.dlfont(font, repo: repo)
@@ -500,12 +498,18 @@ struct FontRepoView: View {
                                         .resizable()
                                         .scaledToFill()
                                 } placeholder: {
-                                    ProgressView()
+                                    Image(systemName: "textformat")
+                                        .foregroundColor(.secondary)
                                 }
                                 .frame(width: 32, height: 32)
+                                .background(Color(.secondarySystemFill))
                                 .clipShape(Circle())
                             } else {
-                                ProgressView()
+                                Image(systemName: "textformat")
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color(.secondarySystemFill))
+                                    .clipShape(Circle())
                             }
 
                             VStack(alignment: .leading, spacing: 2) {
@@ -543,7 +547,7 @@ struct FontRepoView: View {
                         }
                     }
                 } header: {
-                    Text("Repos")
+                    HeaderLabel(text: "Repos", icon: "shippingbox")
                 } footer: {
                     Text("Make a repo by forking the [template repo](https://github.com/rooootdev/larafonts/) on GitHub and adding your custom fonts there.")
                 }
