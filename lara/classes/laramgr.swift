@@ -656,14 +656,18 @@ final class laramgr: ObservableObject {
                 // Keep wasRcReadyBeforeLifecycle so the next foreground event /
                 // retry still rebuilds RemoteCall instead of dropping it until
                 // respring/reboot.
-                self.rcLastError = "Background resume failed (\(result)); retrying."
                 // Retry only when a RemoteCall session actually needs the
                 // carrier back. With hadRc=0 there is nothing to rebuild: each
                 // retry runs ds_resume_carrier() (SOCKET_CARRIER probe + ANE
                 // clone loads), and the resulting ANE model churn breaks the
                 // procbyname walk (name reads fail transiently -> 2.5+ min
                 // crawl vs the 20s rc init watchdog) and panics aned.
+                // rcLastError is set only after the hadRc guard: with hadRc=0
+                // the failure is logged-only, otherwise a spurious
+                // "Background resume failed" surfaces in the UI on every
+                // foreground event (on-device verified, v12 test).
                 guard self.wasRcReadyBeforeLifecycle else { return }
+                self.rcLastError = "Background resume failed (\(result)); retrying."
                 self.logmsg("lifecycle foreground: resume failed (\(result)); scheduling retry")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     guard let self, self.sceneIsActive, self.dsready,
@@ -1318,14 +1322,17 @@ final class laramgr: ObservableObject {
         let rcInitStart = CFAbsoluteTimeGetCurrent()
         logmsg("initializing remote call on \(process)...")
         // Watchdog: UI must never stay "Running..." forever if a target/MTE
-        // wait stalls in RemoteCall init.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0) { [weak self] in
+        // wait stalls in RemoteCall init. 31s = the highest value expressible
+        // as an fmov double immediate; also above the worst observed
+        // procbyname crawl pauses so the init block is not discarded while
+        // the walk is still making progress.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 31.0) { [weak self] in
             guard let self else { return }
             guard self.rcrunning && self.rcInitSeq == initSeq && !self.rcready else { return }
             self.rcInitSeq += 1
             self.rcrunning = false
-            self.rcLastError = "RemoteCall init timed out after 20s"
-            self.logmsg("remote call init timed out after 20s on \(process) (generation \(generation))")
+            self.rcLastError = "RemoteCall init timed out after 31s"
+            self.logmsg("remote call init timed out after 31s on \(process) (generation \(generation))")
             completion?(false)
         }
         
