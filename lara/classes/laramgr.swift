@@ -1326,13 +1326,20 @@ final class laramgr: ObservableObject {
         // as an fmov double immediate; also above the worst observed
         // procbyname crawl pauses so the init block is not discarded while
         // the walk is still making progress.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 31.0) { [weak self] in
+        // On this device the procbyname crawl under ANE churn takes 2.5+ min
+        // (name reads fail transiently), so a 31s watchdog fired while the
+        // walk was still making progress and DISCARDED a nearly-finished init
+        // ("remote call init finished after timeout/supersede; discarding",
+        // container28 session 23:27). 180s (Double(180) — not an fmov
+        // immediate) covers the crawl so a slow-but-progressing init lands.
+        let watchdogSeconds = Double(180)
+        DispatchQueue.main.asyncAfter(deadline: .now() + watchdogSeconds) { [weak self] in
             guard let self else { return }
             guard self.rcrunning && self.rcInitSeq == initSeq && !self.rcready else { return }
             self.rcInitSeq += 1
             self.rcrunning = false
-            self.rcLastError = "RemoteCall init timed out after 31s"
-            self.logmsg("remote call init timed out after 31s on \(process) (generation \(generation))")
+            self.rcLastError = "RemoteCall init timed out after 180s"
+            self.logmsg("remote call init timed out after 180s on \(process) (generation \(generation))")
             completion?(false)
         }
         
