@@ -121,6 +121,15 @@ final class laramgr: ObservableObject {
     
     var sbProc: RemoteCall?
     var ytProc: RemoteCall?
+    // RemoteCall watchdog (auto re-init): periodically health-checks the
+    // established session and rebuilds it automatically when the target
+    // died or the session broke — without waiting for a foreground event.
+    // Enabled by default; toggle via NSUserDefaults "lara.rc_auto_reinit".
+    private var rcWatchdogTimer: Timer?
+    private var rcAutoReinitEnabled: Bool {
+        UserDefaults.standard.object(forKey: "lara.rc_auto_reinit") == nil
+            || UserDefaults.standard.bool(forKey: "lara.rc_auto_reinit")
+    }
     private let cleanupQueue = DispatchQueue(label: "com.roooot.lara.cleanup")
     private let lifecycleLock = NSLock()
     private var _lifecycleGeneration: UInt64 = 0
@@ -456,6 +465,7 @@ final class laramgr: ObservableObject {
             return
         }
         lifecycleTeardownInFlight = true
+        stopRcWatchdog()
         sceneResume.invalidate()
         bumpLifecycleGeneration()
         ch_remote_begin_drain()
@@ -694,8 +704,12 @@ final class laramgr: ObservableObject {
 
     // Reinitialize RemoteCall with one clean retry if the first attempt fails
     // after a background/foreground cycle (stale SpringBoard exception state).
-    func rcinitRecovering(process: String, migbypass: Bool = false, attempts: Int = 2) {
-        rcinit(process: process, migbypass: migbypass) { [weak self] ok in
+    // allowBackground: when set (watchdog path), rcinit may run while the app
+    // is backgrounded — safe after a SpringBoard respring, the fresh
+    // SpringBoard has no stale exception state.
+    func rcinitRecovering(process: String, migbypass: Bool = false, attempts: Int = 2,
+                          allowBackground: Bool = false) {
+        rcinit(process: process, migbypass: migbypass, allowBackground: allowBackground) { [weak self] ok in
             guard let self else { return }
             if ok { return }
             // A quarantined broken session cannot be reused on the same
@@ -706,21 +720,24 @@ final class laramgr: ObservableObject {
                 rc_term_quarantine_clear_all()
                 self.logmsg("lifecycle foreground: cleared stale RemoteCall quarantine; retrying")
             }
-            guard attempts > 1, self.sceneIsActive, self.dsready, !self.backgroundSuspendInFlight else { return }
+            guard attempts > 1, (self.sceneIsActive || allowBackground), self.dsready,
+                  !self.backgroundSuspendInFlight else { return }
             self.logmsg("lifecycle foreground: RemoteCall init failed; cleaning stale state and retrying")
             self.cleanupQueue.async {
                 cy_clear_external_proc()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self, self.sceneIsActive, self.dsready,
+                    guard let self, (self.sceneIsActive || allowBackground), self.dsready,
                           !self.rcready, !self.rcrunning, !self.backgroundSuspendInFlight else { return }
-                    self.rcinitRecovering(process: process, migbypass: migbypass, attempts: attempts - 1)
+                    self.rcinitRecovering(process: process, migbypass: migbypass,
+                                          attempts: attempts - 1, allowBackground: allowBackground)
                 }
             }
         }
     }
 
-    private func rebuildStaleRemoteCall(_ proc: RemoteCall, reason: String) {
-        logmsg("lifecycle foreground: \(reason); tearing down stale RemoteCall and reinitializing")
+    private func rebuildStaleRemoteCall(_ proc: RemoteCall, reason: String,
+                                        allowBackground: Bool = false) {
+        logmsg("\(reason); tearing down stale RemoteCall and reinitializing")
         sceneResume.invalidate()
         bumpLifecycleGeneration()
         ch_remote_begin_drain()
@@ -735,11 +752,51 @@ final class laramgr: ObservableObject {
             proc.destroy()
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.lifecycleGeneration == generation,
-                      self.sceneIsActive, self.dsready,
+                      (self.sceneIsActive || allowBackground), self.dsready,
                       !self.backgroundSuspendInFlight, !self.lifecycleTeardownInFlight else { return }
-                self.rcinitRecovering(process: "SpringBoard", migbypass: false)
+                self.rcinitRecovering(process: "SpringBoard", migbypass: false,
+                                      allowBackground: allowBackground)
             }
         }
+    }
+
+    // MARK: - RemoteCall watchdog (auto re-init)
+
+    private func startRcWatchdog() {
+        guard rcAutoReinitEnabled else { return }
+        // Idempotent: rcinit success on every path (lifecycle, rebuild,
+        // watchdog) restarts the tick loop.
+        rcWatchdogTimer?.invalidate()
+        rcWatchdogTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
+            self?.rcWatchdogTick()
+        }
+        // Timers on the main runloop only fire in the default mode; the
+        // respring overlay and long scroll tracking switch to tracking modes
+        // and would postpone the health check. Add a duplicate on the
+        // tracking mode so the tick still fires while the UI is busy.
+        RunLoop.main.add(rcWatchdogTimer!, forMode: .tracking)
+    }
+
+    private func stopRcWatchdog() {
+        rcWatchdogTimer?.invalidate()
+        rcWatchdogTimer = nil
+    }
+
+    private func rcWatchdogTick() {
+        guard rcAutoReinitEnabled else { return }
+        guard dsready, rcready, !rcrunning, !backgroundSuspendInFlight,
+              !lifecycleTeardownInFlight, !sceneResume.running else { return }
+        guard let proc = sbProc else { return }
+        let pid = proc.pid
+        // kill(pid, 0) is authoritative for process existence from inside
+        // lara (no kernel reads); isBroken catches a session broken while
+        // the target is still alive.
+        let dead = proc.isBroken || (pid > 0 && kill(pid, 0) != 0 && errno == ESRCH)
+        guard dead else { return }
+        let why = proc.isBroken ? "watchdog: RemoteCall session broken"
+                                : "watchdog: SpringBoard pid \(pid) gone"
+        logmsg("\(why); auto reinitializing RemoteCall")
+        rebuildStaleRemoteCall(proc, reason: why, allowBackground: true)
     }
 
     func handleSceneBecameActive() {
@@ -1307,9 +1364,10 @@ final class laramgr: ObservableObject {
     }
     
     #if !DISABLE_REMOTECALL
-    func rcinit(process: String, migbypass: Bool = false, completion: ((Bool) -> Void)? = nil) {
+    func rcinit(process: String, migbypass: Bool = false, allowBackground: Bool = false,
+                completion: ((Bool) -> Void)? = nil) {
         guard dsready, !rcready, !lifecycleTeardownInFlight, !rcrunning,
-              !sceneTransitioning, !appInBackground else {
+              !sceneTransitioning, !appInBackground || allowBackground else {
             completion?(false)
             return
         }
@@ -1326,13 +1384,20 @@ final class laramgr: ObservableObject {
         // as an fmov double immediate; also above the worst observed
         // procbyname crawl pauses so the init block is not discarded while
         // the walk is still making progress.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 31.0) { [weak self] in
+        // On this device the procbyname crawl under ANE churn takes 2.5+ min
+        // (name reads fail transiently), so a 31s watchdog fired while the
+        // walk was still making progress and DISCARDED a nearly-finished init
+        // ("remote call init finished after timeout/supersede; discarding",
+        // container28 session 23:27). 180s (Double(180) — not an fmov
+        // immediate) covers the crawl so a slow-but-progressing init lands.
+        let watchdogSeconds = Double(180)
+        DispatchQueue.main.asyncAfter(deadline: .now() + watchdogSeconds) { [weak self] in
             guard let self else { return }
             guard self.rcrunning && self.rcInitSeq == initSeq && !self.rcready else { return }
             self.rcInitSeq += 1
             self.rcrunning = false
-            self.rcLastError = "RemoteCall init timed out after 31s"
-            self.logmsg("remote call init timed out after 31s on \(process) (generation \(generation))")
+            self.rcLastError = "RemoteCall init timed out after 180s"
+            self.logmsg("remote call init timed out after 180s on \(process) (generation \(generation))")
             completion?(false)
         }
         
@@ -1374,6 +1439,7 @@ final class laramgr: ObservableObject {
                     self.rcLastError = nil
                     self.rcrunning = false
                     self.rcready = true
+                    self.startRcWatchdog()
                 } else {
                     self.logmsg("remote call init failed on \(process)")
                     let error = RemoteCall.lastInitError()

@@ -143,8 +143,12 @@ struct JitCandidatesView: View {
                 return
             }
             DispatchQueue.global(qos: .userInitiated).async {
-                let err: Int32 = app.bundleID.withCString { cstr in
-                    enable_jit(sbProc, cstr)
+                // enable_jit now takes the executable name and the app
+                // container path (ported from Eld3rly/lara-f2).
+                let err: Int32 = app.executable.withCString { exec in
+                    app.bundlePath.withCString { path in
+                        enable_jit(sbProc, exec, path)
+                    }
                 }
                 DispatchQueue.main.async {
                     enablingID = nil

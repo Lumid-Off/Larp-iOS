@@ -11,6 +11,7 @@ struct proc: Identifiable {
     let id = UUID()
     let name: String
     let bundle: String
+    let executable: String
     let path: String
     let icon: UIImage?
 }
@@ -191,8 +192,17 @@ struct JitView: View {
 				}
 
 				DispatchQueue.global(qos: .userInitiated).async {
-					let err: Int32 = bundleID.withCString { (cStr: UnsafePointer<Int8>) -> Int32 in
-						return enable_jit(sbProc, cStr)
+					// enable_jit now takes the executable name and the app
+					// container path (ported from Eld3rly/lara-f2): the JIT
+					// attach needs the container to resolve the target's
+					// signed pages.
+					guard let app = allprocs.first(where: { $0.bundle == bundleID }) else {
+						globallogger.log("(jit) error: no app entry for \(bundleID)")
+						DispatchQueue.main.async { enablingbid = nil }
+						return
+					}
+					let err: Int32 = app.executable.withCString { (cStr: UnsafePointer<Int8>) -> Int32 in
+						return enable_jit(sbProc, cStr, app.path)
 					}
 
 					DispatchQueue.main.async {
@@ -224,6 +234,7 @@ struct JitView: View {
         let infopath = apppath + "/Info.plist"
         var name = (apppath as NSString).lastPathComponent
         var bundle = "unknown"
+        var executable = (name as NSString).deletingPathExtension
         var icon: UIImage? = nil
         
         if let info = NSDictionary(contentsOfFile: infopath) {
@@ -236,6 +247,10 @@ struct JitView: View {
             
             if let bid = info["CFBundleIdentifier"] as? String {
                 bundle = bid
+            }
+
+            if let exec = info["CFBundleExecutable"] as? String {
+                executable = exec
             }
             
             if let icons = info["CFBundleIcons"] as? [String: Any],
@@ -256,6 +271,6 @@ struct JitView: View {
         }
         
         let finalicon = icon ?? UIImage(named: "unknown")
-        apps.append(proc(name: name, bundle: bundle, path: apppath, icon: finalicon))
+        apps.append(proc(name: name, bundle: bundle, executable: executable, path: apppath, icon: finalicon))
     }
 }
